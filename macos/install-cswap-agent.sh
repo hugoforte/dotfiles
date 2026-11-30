@@ -36,9 +36,45 @@ esac
 
 # By full path, so the agent does not depend on the PATH launchd starts it with, which lacks uv's
 # ~/.local/bin. uv's own copy first: one found on PATH may be a project's virtualenv, gone later.
-CSWAP="$HOME/.local/bin/cswap"
-[ -x "$CSWAP" ] || CSWAP="$(command -v cswap 2> /dev/null)"
+find_cswap() {
+    CSWAP="$HOME/.local/bin/cswap"
+    [ -x "$CSWAP" ] || CSWAP="$(command -v cswap 2> /dev/null)"
+}
+find_cswap
 [ -n "$CSWAP" ] && [ -x "$CSWAP" ] || die "cswap is not in ~/.local/bin or on PATH; install claude-swap (uv tool install claude-swap, or uv \"claude-swap\" in a Brewfile)"
+
+# The oldest claude-swap accepted, declared once, on its entry in powershell/tools.psd1, so the Mac
+# and Windows agree. A Brewfile installs a uv tool only when it is missing, so an older one is
+# upgraded here.
+MIN_VERSION="$(grep -A 3 "Id = 'claude-swap'\$" "$REPO/powershell/tools.psd1" | sed -n "s/.*MinVersion = '\([^']*\)'.*/\1/p")"
+[ -n "$MIN_VERSION" ] || die "no MinVersion on claude-swap's entry in $REPO/powershell/tools.psd1"
+
+# version_lt <a> <b>: whether release a is older than b, comparing each dotted number in turn, so
+# 1.10.0 is newer than 1.3.0; a pre-release suffix (1.3.0b1) counts as its release.
+version_lt() {
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        n = split(a, x, "."); m = split(b, y, ".")
+        for (i = 1; i <= (n > m ? n : m); i++) {
+            p = x[i] + 0; q = y[i] + 0
+            if (p < q) exit 0
+            if (p > q) exit 1
+        }
+        exit 1
+    }'
+}
+
+installed_version() { "$CSWAP" --version 2> /dev/null | awk '{ print $2; exit }'; }
+INSTALLED="$(installed_version)"
+[ -n "$INSTALLED" ] || die "could not read the version of $CSWAP (cswap --version)"
+OUTDATED=0
+version_lt "$INSTALLED" "$MIN_VERSION" && OUTDATED=1
+
+if [ "$OUTDATED" = 1 ] && [ "$MODE" = install ]; then
+    command -v uv > /dev/null 2>&1 || die "claude-swap $INSTALLED is older than $MIN_VERSION and uv is not on PATH; install uv, then run: uv tool install --force 'claude-swap>=$MIN_VERSION'"
+    uv tool install --force "claude-swap>=$MIN_VERSION" || die "uv could not install claude-swap>=$MIN_VERSION"
+    find_cswap
+    success "Upgraded claude-swap $INSTALLED to $(installed_version)"
+fi
 
 # xml <text>: text escaped for a plist string
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
@@ -78,6 +114,9 @@ loaded() { launchctl print "$DOMAIN/$LABEL" > /dev/null 2>&1; }
 
 if [ "$MODE" = "check" ]; then
     failed=0
+    if [ "$OUTDATED" = 1 ]; then
+        warning "claude-swap $INSTALLED is older than $MIN_VERSION; run sh macos/install-cswap-agent.sh"; failed=1
+    fi
     if [ "$(plist)" = "$(cat "$PLIST" 2> /dev/null)" ]; then
         success "The LaunchAgent $LABEL is installed, running $CSWAP"
     else

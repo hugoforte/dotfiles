@@ -1,4 +1,5 @@
-# Register (or remove) a scheduled task that runs `cswap auto` at sign-in, so claude-swap moves
+# Register (or remove) a scheduled task that runs `cswap auto --once` at sign-in and every minute
+# after, the Windows counterpart of macos/install-cswap-agent.sh, so claude-swap moves
 # ~/.claude to another of the accounts it holds before the active one reaches its 5-hour or
 # 7-day limit. Part of the claude-swap option in tools.psd1: run it once the accounts are added
 # (cswap add). Safe to re-run; it also starts the task, so there is no need to sign in again.
@@ -8,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "cswap-task.ps1")
 $taskName = "Claude Swap Auto"
 $logPath = Join-Path $env:LOCALAPPDATA "dotfiles\cswap-auto.log"
 
@@ -48,14 +50,10 @@ if (!(Test-Path -LiteralPath $cswapPath)) {
 }
 
 # Through a hidden powershell.exe, as the sync task is: cswap is a console program and would
-# otherwise keep a console window open for as long as it runs, which is the whole session.
-# Task Scheduler's restart settings only cover a task that fails to start, not a program that
-# exits, so the loop restarts cswap auto itself a minute after it stops. --json writes one event
-# per line, which is what goes to the log.
+# otherwise open a console window each time it runs. The loop runs one `cswap auto --once` a
+# minute, trimming the log to about 1 MB plus one older log first (cswap-task.ps1).
 New-Item -ItemType Directory -Force (Split-Path $logPath) | Out-Null
-$quotedCswap = $cswapPath -replace "'", "''"
-$quotedLog = $logPath -replace "'", "''"
-$loop = "while (`$true) { & '$quotedCswap' auto --json >> '$quotedLog' 2>&1; Start-Sleep 60 }"
+$loop = Get-CswapLoopCommand -Cswap $cswapPath -Log $logPath
 $action = New-ScheduledTaskAction -Execute "powershell.exe" `
     -Argument "-NoProfile -WindowStyle Hidden -Command `"$loop`""
 
@@ -76,5 +74,5 @@ Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $logon `
 Start-ScheduledTask -TaskName $taskName
 
 Write-Host "[OK] Registered and started scheduled task '$taskName'" -ForegroundColor Green
-Write-Host "    Runs $cswapPath auto at sign-in. Log: $logPath. Accounts and usage: cswap list" -ForegroundColor DarkGray
+Write-Host "    Runs $cswapPath auto --once at sign-in, now and every minute. Log: $logPath. Accounts and usage: cswap list" -ForegroundColor DarkGray
 Write-Host "    Remove with: .\install-cswap-task.ps1 -Uninstall" -ForegroundColor DarkGray

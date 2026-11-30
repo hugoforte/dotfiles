@@ -30,7 +30,8 @@ Once `setup.ps1` has run, every PowerShell host loads `profile.ps1`, which in tu
 - `deploy-secrets.ps1`: decrypts `ai/secrets/` and symlinks the files into every checkout that has the skill (`-Check` for report only); see `ai/secrets/README.md`
 - `install-overlays.ps1`: puts this machine on an overlay repo (`-Repo owner/name`, optionally `-Only <overlay>`): clones or pulls it beside this checkout, lists its overlays in `ai/secrets/machine.local.psd1` (creating it from the example, with `SearchRoots` set to the folder this checkout is in, when there is none) after checking they do not clash with the repo, then runs `sync.ps1`
 - `install-sync-task.ps1`: registers the "Dotfiles Sync" scheduled task that runs `sync.ps1` at logon and every 4 hours (`-Uninstall` removes it)
-- `install-cswap-task.ps1`: registers and starts the "Claude Swap Auto" scheduled task that runs `cswap auto` hidden at sign-in, for a machine with the `claude-swap` option (`-Uninstall` removes it); see the top-level README, "Claude accounts"
+- `install-cswap-task.ps1`: registers and starts the "Claude Swap Auto" scheduled task that runs one `cswap auto --once` hidden at sign-in and every minute, for a machine with the `claude-swap` option (`-Uninstall` removes it); see the top-level README, "Claude accounts"
+- `cswap-task.ps1`: the command that task runs, dot-sourced by `install-cswap-task.ps1`: a tick appends one `cswap auto --once --json` to the log as UTF-8, moving a log over 1 MB to `cswap-auto.log.1` first
 
 ## Setup
 

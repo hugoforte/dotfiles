@@ -121,13 +121,18 @@ $script:uvTools = $null
 function Get-UvTools {
     if ($null -ne $script:uvTools) { return $script:uvTools }
     $list = Invoke-Native uv tool list
-    $script:uvTools = @(if ($list.Ok) { Get-UvToolNames -ListOutput $list.Output })
+    $script:uvTools = if ($list.Ok) { Get-UvToolVersions -ListOutput $list.Output } else { @{} }
     return $script:uvTools
 }
 
+# Installed, and no older than the entry's MinVersion; an older one is named, so the reinstall
+# that follows (or -Check's "missing") has its reason.
 function Test-UvTool {
-    param([string]$Id)
-    return ((Get-UvTools) -contains $Id)
+    param([hashtable]$Tool)
+    $installed = (Get-UvTools)[$Tool.Id]
+    $current = Test-UvToolCurrent -Installed $installed -MinVersion $Tool.MinVersion
+    if ($installed -and -not $current) { Warn "$($Tool.Id) $installed is older than its MinVersion $($Tool.MinVersion)" }
+    return $current
 }
 
 $script:installedPrograms = $null
@@ -167,9 +172,17 @@ function Install-NpmPackage {
     return ($LASTEXITCODE -eq 0)
 }
 
+# With a MinVersion, as a requirement uv records, and with --force, which replaces an older copy
+# already installed. A running copy of the tool can hold its .exe open, which fails the install;
+# the next run tries again.
 function Install-UvTool {
-    param([string]$Id)
-    $install = Invoke-Native uv tool install $Id
+    param([hashtable]$Tool)
+    $Id = $Tool.Id
+    $install = if ($Tool.MinVersion) {
+        Invoke-Native uv tool install --force "$Id>=$($Tool.MinVersion)"
+    } else {
+        Invoke-Native uv tool install $Id
+    }
     if (-not $install.Ok) { Say "  $Id`: $($install.Output)" Yellow }
     return $install.Ok
 }
@@ -303,7 +316,7 @@ foreach ($tool in $tools) {
     switch ($source) {
         'winget' { $present = Test-WingetPackage $id }
         'npm'    { $present = Test-NpmPackage $id }
-        'uv'     { $present = Test-UvTool $id }
+        'uv'     { $present = Test-UvTool $tool }
         { $_ -in 'github-release', 'download' } { $present = Test-InstalledProgram $tool }
     }
 
@@ -328,7 +341,7 @@ foreach ($tool in $tools) {
         switch ($source) {
             'winget' { $installed = Install-WingetPackage $id }
             'npm'    { $installed = Install-NpmPackage $id }
-            'uv'     { $installed = Install-UvTool $id }
+            'uv'     { $installed = Install-UvTool $tool }
             { $_ -in 'github-release', 'download' } { $installed = Install-Downloaded $tool }
         }
 

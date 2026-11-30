@@ -279,23 +279,67 @@ Describe 'Select-ReleaseAsset' {
     }
 }
 
-Describe 'Get-UvToolNames' {
+Describe 'Get-UvToolVersions' {
 
-    It 'names each installed tool, without its version or commands' {
-        Get-UvToolNames -ListOutput "claude-swap v1.4.0`n- cswap.exe`nruff v0.6.2`n- ruff.exe" |
-            Should -Be @('claude-swap', 'ruff')
+    It 'gives each installed tool its version, without the v, and skips its commands' {
+        $versions = Get-UvToolVersions -ListOutput "claude-swap v1.3.0`n- claude-swap.exe`n- cswap.exe`nruff v0.6.2`n- ruff.exe"
+
+        $versions['claude-swap'] | Should -Be '1.3.0'
+        $versions['ruff'] | Should -Be '0.6.2'
+        $versions.Count | Should -Be 2
     }
 
     It 'reads output with Windows line endings' {
-        Get-UvToolNames -ListOutput "claude-swap v1.4.0`r`n- cswap.exe`r`n" | Should -Be @('claude-swap')
+        (Get-UvToolVersions -ListOutput "claude-swap v1.4.0`r`n- cswap.exe`r`n")['claude-swap'] | Should -Be '1.4.0'
     }
 
-    It 'names nothing when uv has no tools installed' {
-        @(Get-UvToolNames -ListOutput 'No tools installed').Count | Should -Be 0
+    It 'has no versions when uv has no tools installed' {
+        (Get-UvToolVersions -ListOutput 'No tools installed').Count | Should -Be 0
     }
 
-    It 'names nothing for empty output' {
-        @(Get-UvToolNames -ListOutput '').Count | Should -Be 0
+    It 'has no versions for empty output' {
+        (Get-UvToolVersions -ListOutput '').Count | Should -Be 0
+    }
+}
+
+Describe 'Test-UvToolCurrent' {
+
+    It 'takes any installed version when the entry names no MinVersion' {
+        Test-UvToolCurrent -Installed '0.1.0' | Should -BeTrue
+    }
+
+    It 'takes a version equal to the MinVersion' {
+        Test-UvToolCurrent -Installed '1.3.0' -MinVersion '1.3.0' | Should -BeTrue
+    }
+
+    It 'takes a newer version' {
+        Test-UvToolCurrent -Installed '1.10.0' -MinVersion '1.3.0' | Should -BeTrue
+    }
+
+    It 'refuses an older version, comparing numbers rather than text' {
+        Test-UvToolCurrent -Installed '0.26.0' -MinVersion '1.3.0' | Should -BeFalse
+        Test-UvToolCurrent -Installed '1.2.9' -MinVersion '1.10.0' | Should -BeFalse
+    }
+
+    It 'refuses a tool that is not installed' {
+        Test-UvToolCurrent -Installed $null -MinVersion '1.3.0' | Should -BeFalse
+    }
+
+    It 'compares the release part of a pre-release version' {
+        Test-UvToolCurrent -Installed '1.3.0b1' -MinVersion '1.3.0' | Should -BeTrue
+        Test-UvToolCurrent -Installed '1.2.0rc1' -MinVersion '1.3.0' | Should -BeFalse
+    }
+
+    It 'fails, naming the version, when it cannot read one' {
+        { Test-UvToolCurrent -Installed 'garbage' -MinVersion '1.3.0' } | Should -Throw '*garbage*'
+    }
+
+    It 'is given a MinVersion it can read for every uv entry that names one' {
+        $uv = @((Import-PowerShellDataFile (Join-Path (Split-Path $PSScriptRoot -Parent) 'powershell\tools.psd1')).Tools |
+            Where-Object { $_.Source -eq 'uv' -and $_.MinVersion })
+
+        $uv.Count | Should -BeGreaterThan 0
+        foreach ($entry in $uv) { { Test-UvToolCurrent -Installed $entry.MinVersion -MinVersion $entry.MinVersion } | Should -Not -Throw }
     }
 }
 
