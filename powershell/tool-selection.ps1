@@ -153,9 +153,10 @@ function ConvertTo-ReleaseVersion {
     param([Parameter(Mandatory)][string]$Version)
 
     if ($Version -notmatch '^(\d+(\.\d+){0,3})') { throw "Cannot read '$Version' as a version (expected numbers such as 1.3.0)" }
-    $release = $Matches[1]
-    if ($release -notmatch '\.') { $release += '.0' }
-    return [version]$release
+    # [version] ranks 1.3 below 1.3.0, so every version gets all four parts.
+    $parts = @($Matches[1] -split '\.')
+    while ($parts.Count -lt 4) { $parts += '0' }
+    return [version]($parts -join '.')
 }
 
 # Whether a program whose display name matches DisplayName (a -like wildcard) is in Listed - the

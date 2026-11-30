@@ -10,6 +10,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "cswap-task.ps1")
+. (Join-Path $PSScriptRoot "tool-selection.ps1")
+. (Join-Path $PSScriptRoot "native.ps1")
 $taskName = "Claude Swap Auto"
 $logPath = Join-Path $env:LOCALAPPDATA "dotfiles\cswap-auto.log"
 
@@ -67,6 +69,27 @@ $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances 
 # A re-run replaces the task, so stop the copy already running; the new one starts below.
 Stop-CswapTask | Out-Null
 
+# With the task stopped, nothing holds claude-swap open, so this is where an older one is brought
+# up to its MinVersion in tools.psd1 (install-tools.ps1 will not replace a running copy). A failed
+# upgrade still registers and starts the task, on the claude-swap there is, and exits 1.
+$minVersion = ((Import-PowerShellDataFile (Join-Path $PSScriptRoot "tools.psd1")).Tools |
+    Where-Object { $_.Id -eq 'claude-swap' }).MinVersion
+$installed = Get-CswapVersion -VersionOutput (Invoke-Native $cswapPath --version).StdOut
+$upgradeFailed = $null
+if (-not (Test-UvToolCurrent -Installed $installed -MinVersion $minVersion)) {
+    $shown = if ($installed) { $installed } else { "of unknown version" }
+    Write-Host "claude-swap $shown is older than $minVersion; upgrading it" -ForegroundColor Cyan
+    $upgrade = Invoke-Native uv tool install --force "claude-swap>=$minVersion"
+    $after = Get-CswapVersion -VersionOutput (Invoke-Native $cswapPath --version).StdOut
+    if (-not $upgrade.Ok) {
+        $upgradeFailed = "uv could not install claude-swap>=$minVersion`: $($upgrade.Output)"
+    } elseif (-not (Test-UvToolCurrent -Installed $after -MinVersion $minVersion)) {
+        $upgradeFailed = "after the upgrade $cswapPath is still claude-swap $after; it is not uv's copy, so remove it or put uv's ~\.local\bin first on PATH"
+    } else {
+        Write-Host "[OK] Upgraded claude-swap $shown to $after" -ForegroundColor Green
+    }
+}
+
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $logon `
     -Settings $settings -Description "cswap auto: switch ~/.claude to another claude-swap account before a usage limit" `
     -Force | Out-Null
@@ -76,3 +99,7 @@ Start-ScheduledTask -TaskName $taskName
 Write-Host "[OK] Registered and started scheduled task '$taskName'" -ForegroundColor Green
 Write-Host "    Runs $cswapPath auto --once at sign-in, now and every minute. Log: $logPath. Accounts and usage: cswap list" -ForegroundColor DarkGray
 Write-Host "    Remove with: .\install-cswap-task.ps1 -Uninstall" -ForegroundColor DarkGray
+if ($upgradeFailed) {
+    Write-Host "ERROR: $upgradeFailed" -ForegroundColor Red
+    exit 1
+}

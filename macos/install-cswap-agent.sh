@@ -46,7 +46,7 @@ find_cswap
 # The oldest claude-swap accepted, declared once, on its entry in powershell/tools.psd1, so the Mac
 # and Windows agree. A Brewfile installs a uv tool only when it is missing, so an older one is
 # upgraded here.
-MIN_VERSION="$(grep -A 3 "Id = 'claude-swap'\$" "$REPO/powershell/tools.psd1" | sed -n "s/.*MinVersion = '\([^']*\)'.*/\1/p")"
+MIN_VERSION="$(sed -n "/Id = 'claude-swap'\$/,/}/s/.*MinVersion = '\([^']*\)'.*/\1/p" "$REPO/powershell/tools.psd1")"
 [ -n "$MIN_VERSION" ] || die "no MinVersion on claude-swap's entry in $REPO/powershell/tools.psd1"
 
 # version_lt <a> <b>: whether release a is older than b, comparing each dotted number in turn, so
@@ -63,17 +63,25 @@ version_lt() {
     }'
 }
 
-installed_version() { "$CSWAP" --version 2> /dev/null | awk '{ print $2; exit }'; }
+# The first word of `cswap --version` that starts with a digit ("cswap 1.3.0"), or nothing, as
+# when a broken uv environment prints only a traceback; a cswap of unknown version is outdated.
+installed_version() {
+    "$CSWAP" --version 2> /dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^v?[0-9]/) { sub(/^v/, "", $i); print $i; exit } }'
+}
 INSTALLED="$(installed_version)"
-[ -n "$INSTALLED" ] || die "could not read the version of $CSWAP (cswap --version)"
+SHOWN="${INSTALLED:-of unknown version}"
 OUTDATED=0
-version_lt "$INSTALLED" "$MIN_VERSION" && OUTDATED=1
+if [ -z "$INSTALLED" ] || version_lt "$INSTALLED" "$MIN_VERSION"; then OUTDATED=1; fi
 
 if [ "$OUTDATED" = 1 ] && [ "$MODE" = install ]; then
-    command -v uv > /dev/null 2>&1 || die "claude-swap $INSTALLED is older than $MIN_VERSION and uv is not on PATH; install uv, then run: uv tool install --force 'claude-swap>=$MIN_VERSION'"
+    command -v uv > /dev/null 2>&1 || die "claude-swap $SHOWN is older than $MIN_VERSION and uv is not on PATH; install uv, then run: uv tool install --force 'claude-swap>=$MIN_VERSION'"
     uv tool install --force "claude-swap>=$MIN_VERSION" || die "uv could not install claude-swap>=$MIN_VERSION"
     find_cswap
-    success "Upgraded claude-swap $INSTALLED to $(installed_version)"
+    AFTER="$(installed_version)"
+    if [ -z "$AFTER" ] || version_lt "$AFTER" "$MIN_VERSION"; then
+        die "after the upgrade $CSWAP is still claude-swap ${AFTER:-of unknown version}; it is not uv's copy, so remove it or put uv's ~/.local/bin first on PATH"
+    fi
+    success "Upgraded claude-swap $SHOWN to $AFTER"
 fi
 
 # xml <text>: text escaped for a plist string
@@ -115,7 +123,7 @@ loaded() { launchctl print "$DOMAIN/$LABEL" > /dev/null 2>&1; }
 if [ "$MODE" = "check" ]; then
     failed=0
     if [ "$OUTDATED" = 1 ]; then
-        warning "claude-swap $INSTALLED is older than $MIN_VERSION; run sh macos/install-cswap-agent.sh"; failed=1
+        warning "claude-swap $SHOWN is older than $MIN_VERSION; run sh macos/install-cswap-agent.sh"; failed=1
     fi
     if [ "$(plist)" = "$(cat "$PLIST" 2> /dev/null)" ]; then
         success "The LaunchAgent $LABEL is installed, running $CSWAP"

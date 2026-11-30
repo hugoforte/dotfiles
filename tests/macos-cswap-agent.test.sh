@@ -27,9 +27,10 @@ case "\$1" in
     bootstrap) [ ! -e "$work/bootstrap-fails" ] ;;
 esac
 EOF
-# The oldest claude-swap the installer accepts, as its entry in powershell/tools.psd1 declares it.
-min="$(grep -A 3 "Id = 'claude-swap'\$" "$REPO_ROOT/powershell/tools.psd1" | sed -n "s/.*MinVersion = '\([^']*\)'.*/\1/p")"
-assert_eq "tools.psd1 declares claude-swap's MinVersion" "y" "$(if [ -n "$min" ]; then echo y; else echo n; fi)"
+# The oldest claude-swap the installer accepts, as tools.psd1 declares it. Read here more simply
+# than the script reads it, so a misread there shows: claude-swap's is the file's one MinVersion.
+min="$(sed -n "s/^ *MinVersion = '\([^']*\)'.*/\1/p" "$REPO_ROOT/powershell/tools.psd1")"
+assert_eq "tools.psd1 declares exactly one MinVersion, claude-swap's" "1" "$(printf '%s\n' "$min" | grep -c .)"
 # stub_cswap <path> <version>: a cswap that reports <version> and prints its arguments otherwise.
 stub_cswap() {
     printf '#!/bin/sh\nif [ "$1" = --version ]; then echo "cswap %s"; else echo "ran $*"; fi\n' "$2" > "$1"
@@ -176,6 +177,30 @@ assert_eq "with an older claude-swap, install succeeds" "0" "$rc"
 assert_eq "having upgraded it through uv to the MinVersion or newer" "tool install --force claude-swap>=$min" "$(uv_calls)"
 assert_eq "and says so" "y" "$(says "Upgraded claude-swap 0.26.0 to $min")"
 assert_eq "and runs uv's upgraded cswap" "y" "$(has "<string>$home/.local/bin/cswap</string>")"
+
+# A cswap that prints no version, as a broken uv environment does, is reinstalled, not refused.
+rm -f "$work/uv.log"
+printf '#!/bin/sh\necho "Traceback (most recent call last):" >&2\nexit 1\n' > "$home/.local/bin/cswap"
+out="$(agent --check)"; rc=$?
+assert_eq "--check fails when cswap reports no version" "1" "$rc"
+assert_eq "and says so" "y" "$(says "of unknown version is older than $min")"
+out="$(agent)"; rc=$?
+assert_eq "install reinstalls a cswap that reports no version" "0" "$rc"
+assert_eq "through uv" "tool install --force claude-swap>=$min" "$(uv_calls)"
+
+# uv succeeding is not enough: the cswap the agent will run must be current afterwards, as it is
+# not when another, older cswap is the one found.
+rm -f "$work/uv.log"
+stub_cswap "$home/.local/bin/cswap" "0.26.0"
+mv "$stubs/uv" "$stubs/uv.real"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/uv.log"\n' "$work" > "$stubs/uv"
+chmod +x "$stubs/uv"
+rm -f "$plist"
+out="$(agent)"; rc=$?
+assert_eq "when the cswap found is still older after uv's upgrade, install fails" "1" "$rc"
+assert_eq "and names it" "y" "$(says "$home/.local/bin/cswap is still claude-swap 0.26.0")"
+assert_eq "and writes no plist" "n" "$(exists "$plist")"
+mv "$stubs/uv.real" "$stubs/uv"
 
 rm -f "$work/uv.log"
 stub_cswap "$home/.local/bin/cswap" "1.10.0"

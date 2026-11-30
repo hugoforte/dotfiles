@@ -325,6 +325,13 @@ Describe 'Test-UvToolCurrent' {
         Test-UvToolCurrent -Installed $null -MinVersion '1.3.0' | Should -BeFalse
     }
 
+    It 'reads a version with fewer parts as zeros, as uv and the Mac do' {
+        Test-UvToolCurrent -Installed '1.3' -MinVersion '1.3.0' | Should -BeTrue
+        Test-UvToolCurrent -Installed '1.3.0' -MinVersion '1.3.0.0' | Should -BeTrue
+        Test-UvToolCurrent -Installed '2' -MinVersion '1.3.0' | Should -BeTrue
+        Test-UvToolCurrent -Installed '1.2' -MinVersion '1.3.0' | Should -BeFalse
+    }
+
     It 'compares the release part of a pre-release version' {
         Test-UvToolCurrent -Installed '1.3.0b1' -MinVersion '1.3.0' | Should -BeTrue
         Test-UvToolCurrent -Installed '1.2.0rc1' -MinVersion '1.3.0' | Should -BeFalse

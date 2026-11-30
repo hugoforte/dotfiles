@@ -31,7 +31,8 @@
 # InstallArgs and Present as above.
 #
 # Entries install only when missing; nothing here is ever upgraded or uninstalled by the
-# installer, except a uv tool older than its entry's MinVersion. Add a tool, push, and every machine picks it up on its next sync.
+# installer, except a uv tool older than its entry's MinVersion, when no copy of it is running.
+# Add a tool, push, and every machine picks it up on its next sync.
 #
 # Every machine gets every entry, except optional ones: a machine opts into an option by listing
 # its name under OptionalTools in an overlay's machines/<KEY>.psd1 or in

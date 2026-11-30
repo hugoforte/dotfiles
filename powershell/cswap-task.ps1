@@ -8,6 +8,17 @@
 # 1 MB plus one older log. Output is appended as UTF-8 without a byte order mark, one JSON event a
 # line, readable by jq; PowerShell's own redirection would write UTF-16.
 
+# The version `cswap --version` prints ("cswap 1.3.0"): its first word that starts with a digit,
+# or nothing when there is none, as when the tool is broken and prints only a traceback.
+function Get-CswapVersion {
+    param([AllowNull()][AllowEmptyString()][string]$VersionOutput)
+
+    if (-not $VersionOutput) { return $null }
+    $word = @($VersionOutput -split '\s+' | Where-Object { $_ -match '^v?\d' } | Select-Object -First 1)
+    if (-not $word) { return $null }
+    return ($word[0] -replace '^v', '')
+}
+
 # A PowerShell string literal: in single quotes, which the task's -Command "..." argument allows.
 function ConvertTo-SingleQuoted {
     param([Parameter(Mandatory)][string]$Text)
@@ -25,7 +36,7 @@ function Get-CswapTickCommand {
     $template = '$log = <LOG>; $dir = Split-Path -Parent $log; ' +
         'if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }; ' +
         'if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1MB) { Move-Item -LiteralPath $log -Destination ($log + ''.1'') -Force }; ' +
-        '$out = @(& <CSWAP> auto --once --json 2>&1 | ForEach-Object { [string]$_ + [Environment]::NewLine }); ' +
+        '$out = @(try { & <CSWAP> auto --once --json 2>&1 } catch { $_ }) | ForEach-Object { [string]$_ + [Environment]::NewLine }; ' +
         '[IO.File]::AppendAllText($log, ($out -join ''''))'
 
     return $template.Replace('<LOG>', (ConvertTo-SingleQuoted $Log)).Replace('<CSWAP>', (ConvertTo-SingleQuoted $Cswap))

@@ -5,6 +5,7 @@
 
 BeforeAll {
     . (Join-Path (Split-Path $PSScriptRoot -Parent) 'powershell\cswap-task.ps1')
+    . (Join-Path (Split-Path $PSScriptRoot -Parent) 'powershell\tool-selection.ps1')
 
     # A stub cswap: a .cmd that prints its arguments on stdout and a line on stderr.
     function New-StubCswap {
@@ -108,8 +109,42 @@ Describe 'Get-CswapTickCommand' {
         (Get-Lines $oddLog)[0] | Should -Be 'ran auto --once --json'
     }
 
+    It 'logs why cswap could not run, rather than nothing' {
+        Invoke-Tick -Cswap (Join-Path $dir 'missing\cswap.exe') -Log $log
+
+        (Get-Content -LiteralPath $log -Raw) | Should -Match 'missing\\cswap\.exe'
+    }
+
+    It 'never logs an earlier tick''s output again when cswap cannot run, across ticks in one process' {
+        $tick = Get-CswapTickCommand -Cswap $cswap -Log $log
+        $broken = Get-CswapTickCommand -Cswap (Join-Path $dir 'missing\cswap.exe') -Log $log
+        & powershell.exe -NoProfile -NonInteractive -Command "$tick; $broken" | Out-Null
+
+        @(Get-Lines $log | Where-Object { $_ -eq 'ran auto --once --json' }).Count | Should -Be 1
+    }
+
     It 'has no double quote, so it fits inside the task''s -Command "..." argument' {
         Get-CswapTickCommand -Cswap $cswap -Log $log | Should -Not -Match '"'
+    }
+}
+
+Describe 'Get-CswapVersion' {
+
+    It 'reads the version cswap --version prints' {
+        Get-CswapVersion -VersionOutput 'cswap 1.3.0' | Should -Be '1.3.0'
+    }
+
+    It 'reads it whatever word comes before it' {
+        Get-CswapVersion -VersionOutput 'cswap version v1.4.0' | Should -Be '1.4.0'
+    }
+
+    It 'has none for output with no version, such as a broken tool''s traceback' {
+        Get-CswapVersion -VersionOutput 'Traceback (most recent call last):' | Should -BeNullOrEmpty
+        Get-CswapVersion -VersionOutput '' | Should -BeNullOrEmpty
+    }
+
+    It 'has a version that an unknown one is never current against' {
+        Test-UvToolCurrent -Installed (Get-CswapVersion -VersionOutput 'garbled') -MinVersion '1.3.0' | Should -BeFalse
     }
 }
 

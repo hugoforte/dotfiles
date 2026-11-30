@@ -8,7 +8,8 @@
 #   install-tools.ps1 -PassThru    also return the result object, for a caller that reads it
 #
 # Idempotent: entries install only when missing. Nothing is ever upgraded or uninstalled -
-# a program on the machine and not in the manifest was installed on purpose. An entry with a
+# a program on the machine and not in the manifest was installed on purpose - except a uv tool
+# older than its entry's MinVersion, which is reinstalled when no copy of it is running. An entry with a
 # Configure script has it run once the program is present, on every run.
 #
 # Optional entries install only on a machine that opts into them, in machine.local.psd1 or in an
@@ -172,12 +173,30 @@ function Install-NpmPackage {
     return ($LASTEXITCODE -eq 0)
 }
 
+# The processes running from a uv tool's environment, which a reinstall would replace under them.
+function Get-UvToolProcesses {
+    param([string]$Id)
+    $dir = Invoke-Native uv tool dir
+    if (-not $dir.Ok -or -not $dir.StdOut) { return @() }
+    $root = (Join-Path $dir.StdOut $Id) + '\'
+    return @(Get-CimInstance Win32_Process |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
+}
+
 # With a MinVersion, as a requirement uv records, and with --force, which replaces an older copy
-# already installed. A running copy of the tool can hold its .exe open, which fails the install;
-# the next run tries again.
+# already installed. uv cannot replace a copy that is running: it fails partway, having removed
+# the tool's libraries, so the tool is broken until a later install. A running one is left alone
+# and counts as a failure, so the next run tries again.
 function Install-UvTool {
     param([hashtable]$Tool)
     $Id = $Tool.Id
+    if ($Tool.MinVersion -and (Get-UvTools).ContainsKey($Id)) {
+        $running = @(Get-UvToolProcesses $Id)
+        if ($running.Count) {
+            Say "  $Id is running (process $(($running | ForEach-Object { $_.ProcessId }) -join ', ')); stop it and run install-tools.ps1 again. For claude-swap, powershell\install-cswap-task.ps1 stops, upgrades and restarts it" Yellow
+            return $false
+        }
+    }
     $install = if ($Tool.MinVersion) {
         Invoke-Native uv tool install --force "$Id>=$($Tool.MinVersion)"
     } else {
