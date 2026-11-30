@@ -302,6 +302,35 @@ Describe 'Get-UvToolVersions' {
     }
 }
 
+Describe 'Select-UvToolProcesses' {
+
+    BeforeAll {
+        $processes = @(
+            [pscustomobject]@{ ProcessId = 1; ExecutablePath = 'C:\uv\tools\claude-swap\Scripts\python.exe' }
+            [pscustomobject]@{ ProcessId = 2; ExecutablePath = 'C:\UV\Tools\Claude-Swap\Scripts\pythonw.exe' }
+            [pscustomobject]@{ ProcessId = 3; ExecutablePath = 'C:\uv\tools\claude-swap-extra\Scripts\python.exe' }
+            [pscustomobject]@{ ProcessId = 4; ExecutablePath = 'C:\uv\tools\ruff\Scripts\ruff.exe' }
+            [pscustomobject]@{ ProcessId = 5; ExecutablePath = $null }
+        )
+    }
+
+    It 'picks the processes running from the tool''s own environment, in any case' {
+        @(Select-UvToolProcesses -ToolDir 'C:\uv\tools' -Id 'claude-swap' -Processes $processes).ProcessId | Should -Be @(1, 2)
+    }
+
+    It 'takes a tool directory given with a trailing backslash' {
+        @(Select-UvToolProcesses -ToolDir 'C:\uv\tools\' -Id 'claude-swap' -Processes $processes).ProcessId | Should -Be @(1, 2)
+    }
+
+    It 'picks none when nothing runs from it' {
+        @(Select-UvToolProcesses -ToolDir 'C:\uv\tools' -Id 'black' -Processes $processes).Count | Should -Be 0
+    }
+
+    It 'fails, rather than answering none, when the tool directory is unknown' {
+        { Select-UvToolProcesses -ToolDir '' -Id 'claude-swap' -Processes $processes } | Should -Throw '*claude-swap*'
+    }
+}
+
 Describe 'Test-UvToolCurrent' {
 
     It 'takes any installed version when the entry names no MinVersion' {

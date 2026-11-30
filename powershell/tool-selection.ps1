@@ -135,6 +135,23 @@ function Get-UvToolVersions {
     return $versions
 }
 
+# The processes, of those given (Win32_Process objects, or anything with an ExecutablePath), that
+# run from uv tool Id's environment under ToolDir, the directory `uv tool dir` prints. uv cannot
+# replace a tool while one runs. An unknown ToolDir fails: "none running" would be a guess.
+function Select-UvToolProcesses {
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ToolDir,
+        [Parameter(Mandatory)][string]$Id,
+        [AllowEmptyCollection()][object[]]$Processes = @()
+    )
+
+    if (-not $ToolDir) { throw "uv tool dir gave no directory, so whether $Id is running is unknown" }
+    $root = (Join-Path $ToolDir.TrimEnd('\') $Id) + '\'
+    return @($Processes | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+    })
+}
+
 # Whether an installed uv tool meets its entry's MinVersion: any installed version does when the
 # entry names none, and a tool that is not installed never does. Versions compare by their release
 # numbers, so 1.10.0 is newer than 1.3.0; a pre-release suffix (1.3.0b1) counts as its release.

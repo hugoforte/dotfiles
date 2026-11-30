@@ -32,6 +32,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "tool-selection.ps1")
 . (Join-Path $PSScriptRoot "overlays.ps1")
 . (Join-Path $PSScriptRoot "native.ps1")
+. (Join-Path $PSScriptRoot "uv-tool-processes.ps1")
 . (Join-Path $PSScriptRoot "github-release.ps1")
 
 $manifestPath = Join-Path $PSScriptRoot "tools.psd1"
@@ -122,6 +123,7 @@ $script:uvTools = $null
 function Get-UvTools {
     if ($null -ne $script:uvTools) { return $script:uvTools }
     $list = Invoke-Native uv tool list
+    if (-not $list.Ok) { Warn "uv tool list failed, so every uv tool reads as missing: $($list.Output)" }
     $script:uvTools = if ($list.Ok) { Get-UvToolVersions -ListOutput $list.Output } else { @{} }
     return $script:uvTools
 }
@@ -173,25 +175,21 @@ function Install-NpmPackage {
     return ($LASTEXITCODE -eq 0)
 }
 
-# The processes running from a uv tool's environment, which a reinstall would replace under them.
-function Get-UvToolProcesses {
-    param([string]$Id)
-    $dir = Invoke-Native uv tool dir
-    if (-not $dir.Ok -or -not $dir.StdOut) { return @() }
-    $root = (Join-Path $dir.StdOut $Id) + '\'
-    return @(Get-CimInstance Win32_Process |
-        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
-}
-
 # With a MinVersion, as a requirement uv records, and with --force, which replaces an older copy
 # already installed. uv cannot replace a copy that is running: it fails partway, having removed
-# the tool's libraries, so the tool is broken until a later install. A running one is left alone
-# and counts as a failure, so the next run tries again.
+# the tool's libraries, so the tool is broken until a later install. A running one, or one whose
+# state cannot be read, is left alone and counts as a failure, so the next run tries again. The
+# check runs whether or not `uv tool list` named the tool, since a failed list reads as empty.
 function Install-UvTool {
     param([hashtable]$Tool)
     $Id = $Tool.Id
-    if ($Tool.MinVersion -and (Get-UvTools).ContainsKey($Id)) {
-        $running = @(Get-UvToolProcesses $Id)
+    if ($Tool.MinVersion) {
+        try {
+            $running = @(Get-UvToolProcesses $Id)
+        } catch {
+            Say "  $Id`: not reinstalled: $($_.Exception.Message)" Yellow
+            return $false
+        }
         if ($running.Count) {
             Say "  $Id is running (process $(($running | ForEach-Object { $_.ProcessId }) -join ', ')); stop it and run install-tools.ps1 again. For claude-swap, powershell\install-cswap-task.ps1 stops, upgrades and restarts it" Yellow
             return $false
