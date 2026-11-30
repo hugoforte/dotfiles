@@ -89,6 +89,17 @@ Describe 'Get-CswapTickCommand' {
         @(Get-ChildItem -LiteralPath (Split-Path $log)).Count | Should -Be 2
     }
 
+    It 'moves a UTF-16 log of any size to cswap-auto.log.1 first, so no log mixes two encodings' {
+        New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+        [IO.File]::WriteAllText($log, "{`"event`": `"poll`"}`r`n", [Text.Encoding]::Unicode)
+
+        Invoke-Tick -Cswap $cswap -Log $log
+
+        [IO.File]::ReadAllBytes("$log.1")[0..1] | Should -Be @(0xFF, 0xFE)
+        (Get-Lines $log)[0] | Should -Be 'ran auto --once --json'
+        [IO.File]::ReadAllBytes($log)[0] | Should -Be ([byte][char]'r')
+    }
+
     It 'leaves a log under 1 MB where it is' {
         New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
         [IO.File]::WriteAllText($log, "earlier`r`n")

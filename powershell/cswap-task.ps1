@@ -5,7 +5,8 @@
 # (macos/install-cswap-agent.sh): a fresh process each minute picks up an upgraded claude-swap,
 # and cswap keeps its usage readings and backoff on disk, so ticks behave as one loop. The tick
 # first moves a log over 1 MB to cswap-auto.log.1, replacing the one before, so the log stays near
-# 1 MB plus one older log. Output is appended as UTF-8 without a byte order mark, one JSON event a
+# 1 MB plus one older log. A log that starts with the UTF-16 byte order mark, as one written by the
+# task's earlier `>>` loop does, is moved whatever its size, so no log mixes two encodings. Output is appended as UTF-8 without a byte order mark, one JSON event a
 # line, readable by jq; PowerShell's own redirection would write UTF-16.
 
 # The version `cswap --version` prints ("cswap 1.3.0"): its first word that starts with a digit,
@@ -35,7 +36,7 @@ function Get-CswapTickCommand {
 
     $template = '$log = <LOG>; $dir = Split-Path -Parent $log; ' +
         'if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }; ' +
-        'if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1MB) { Move-Item -LiteralPath $log -Destination ($log + ''.1'') -Force }; ' +
+        'if ((Test-Path -LiteralPath $log) -and (((Get-Item -LiteralPath $log).Length -gt 1MB) -or ((@(Get-Content -LiteralPath $log -Encoding Byte -TotalCount 2) -join '','') -eq ''255,254''))) { Move-Item -LiteralPath $log -Destination ($log + ''.1'') -Force }; ' +
         '$out = @(try { & <CSWAP> auto --once --json 2>&1 } catch { $_ }) | ForEach-Object { [string]$_ + [Environment]::NewLine }; ' +
         '[IO.File]::AppendAllText($log, ($out -join ''''))'
 
