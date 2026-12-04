@@ -129,12 +129,15 @@ function thisMachine() {
 // (with their options, and the values prefixValued names), cmd's `call`, `if <condition>` and `@`,
 // a shell keyword such as `then` or `do`, and a dot-source.
 // PowerShell takes typographic dashes and quotes as plain ones, and quoted strings joined by `+`
-// as one string as well as each. In Bash and PowerShell `{}` is a word, as find and xargs take
-// it. In PowerShell, a call that launches a program or runs code by a method (launches) has its
+// as one string as well as each. An array of quoted strings only, in `@(…)`, `$(…)` or `(…)` not
+// called as a method, is one word of them joined by commas, as `'a','b'` is. In Bash and
+// PowerShell `{}` is a word, as find and xargs take it. In PowerShell, a call that launches a program or runs code by a method (launches) has its
 // quoted strings read as the commands it may run too, also added at the end (launchedReadings).
 const placeholder = /\u0001(\d+)\u0002/g;
 const powerShellQuoted = /@'[ \t]*\r?\n[\s\S]*?\r?\n'@|@"[ \t]*\r?\n[\s\S]*?\r?\n"@|'(?:[^']|'')*'|"(?:[^"`]|`[\s\S]|"")*"/g;
 const cmdQuoted = /"[^"]*"/g;
+const element = String.raw`\u0001\d+\u0002`;
+const arrayLiteral = new RegExp(String.raw`(?:[@$]|(?<![\w.\])}\]]))\(\s*${element}(?:\s*[,;\n]\s*${element})*\s*\)`, 'g');
 const prefixCommands = new Set(['env', 'command', 'exec', 'nohup', 'time', 'timeout', 'nice', 'builtin', 'call',
     'busybox', 'if', 'then', 'do', 'else', 'elif', 'while', 'until', '!']);
 // The options of a prefix command that take the next word as their value.
@@ -172,6 +175,10 @@ function shellWords(text, tool) {
             literals.push(strings[a] + strings[b]);
             return keep(literals.at(-1));
         });
+    }
+    for (let before = ''; powerShell && before !== hidden;) {
+        before = hidden;
+        hidden = hidden.replace(arrayLiteral, (array) => array.match(placeholder).join(','));
     }
     if (!cmd) hidden = hidden.replace(/\{\}/g, keep);
     hidden = cmd ? uncareted(hidden) : hidden.replace(powerShell ? /`([ \t])/g : /\\([ \t])/g, (_, space) => keep(space));
@@ -570,28 +577,60 @@ const changesTask = (argv) => {
     if (name === 'schtasks') return argv.some((w) => /^(\/{1,2}|-)(run|change|delete|create)$/i.test(w));
     return taskCmdlet.test(name) && name !== 'get-scheduledtask';
 };
-// matchesWildcards(pattern, text, many, one): pattern, whose characters in many stand for any run
-// and in one for any single character, matches all of text. Linear in both, so a word made of
-// wildcards cannot hang the hook the way a backtracking RegExp would.
-function matchesWildcards(pattern, text, many, one) {
+// wildcardParts(pattern, wql): pattern as parts, each { many } for any run of characters (`*`, and
+// WQL's `%` when wql), { one } for any single character (`?`, and WQL's `_`), or { test } of one
+// character: a literal, or a bracket set as PowerShell's wildcards and WQL's LIKE take it (`[E]`,
+// `[a-f]`, and in WQL `[^x]`). A `[` with no `]` after it is a literal. Case is ignored, as Task
+// Scheduler and WQL ignore it.
+function bracketSet(body, wql) {
+    const negated = wql && body.length > 1 && body.startsWith('^');
+    const chars = negated ? body.slice(1) : body;
+    const ranges = [];
+    for (let i = 0; i < chars.length; i++) {
+        const ranged = chars[i + 1] === '-' && i + 2 < chars.length;
+        ranges.push([chars[i], ranged ? chars[i + 2] : chars[i]]);
+        if (ranged) i += 2;
+    }
+    const inSet = (c) => [c.toLowerCase(), c.toUpperCase()].some((x) => ranges.some(([low, high]) => x >= low && x <= high));
+    return { set: true, test: (c) => inSet(c) !== negated };
+}
+function wildcardParts(pattern, wql) {
+    const parts = [];
+    for (let i = 0; i < pattern.length; i++) {
+        const c = pattern[i];
+        const close = c === '[' ? pattern.indexOf(']', i + 2) : -1;
+        if (c === '*' || (wql && c === '%')) parts.push({ many: true });
+        else if (c === '?' || (wql && c === '_')) parts.push({ one: true });
+        else if (close > 0) {
+            parts.push(bracketSet(pattern.slice(i + 1, close), wql));
+            i = close;
+        } else parts.push({ test: (t) => t === c.toLowerCase() });
+    }
+    return parts;
+}
+// matchesWildcards(parts, text): the parts of a pattern match all of text, which is lower case.
+// Linear in both, so a word made of wildcards cannot hang the hook the way a backtracking RegExp
+// would.
+function matchesWildcards(parts, text) {
     let row = [true, ...Array(text.length).fill(false)];
-    for (const c of pattern) {
-        const next = [many.includes(c) && row[0]];
+    for (const part of parts) {
+        const next = [Boolean(part.many) && row[0]];
         for (let j = 1; j <= text.length; j++) {
-            next[j] = many.includes(c) ? next[j - 1] || row[j] : row[j - 1] && (one.includes(c) || c === text[j - 1]);
+            next[j] = part.many ? next[j - 1] || row[j] : row[j - 1] && (Boolean(part.one) || part.test(text[j - 1]));
         }
         row = next;
     }
     return row[text.length];
 }
 // isRunnerTaskName(text, { wql, letter }): text, after its last backslash, is `Elevated runs` or
-// a wildcard for it: `*` and `?`, and WQL's `%` and `_` when wql. A wildcard needs a letter in it
-// when letter, so a bare `*` or `%` (ForEach-Object's alias) is not taken for the task.
+// a wildcard for it: `*`, `?` and bracket sets, and WQL's `%` and `_` when wql. A wildcard needs a
+// letter in it when letter, so a bare `*` or `%` (ForEach-Object's alias) is not taken for the task.
 const isRunnerTaskName = (text, { wql = false, letter = false } = {}) => {
-    const task = text.trim().split('\\').pop().toLowerCase();
-    const [many, one] = wql ? ['*%', '?_'] : ['*', '?'];
-    if (![...task].some((c) => many.includes(c) || one.includes(c))) return task === 'elevated runs';
-    return task.length <= 260 && (!letter || /[a-z]/.test(task)) && matchesWildcards(task, 'elevated runs', many, one);
+    const task = text.trim().split('\\').pop();
+    if (task.length > 260) return false;
+    const parts = wildcardParts(task, wql);
+    if (!parts.some((p) => p.many || p.one || p.set)) return task.toLowerCase() === 'elevated runs';
+    return (!letter || /[a-z]/i.test(task)) && matchesWildcards(parts, 'elevated runs');
 };
 const namesRunnerTask = (argv) => {
     const name = commandName(argv[0]);
@@ -600,10 +639,14 @@ const namesRunnerTask = (argv) => {
         && argv.slice(1).some((word) => isRunnerTaskName(word.replace(/^-[\w-]+:/, '')));
 };
 // mentionsRunnerTask(word): any word naming the task, its comma-separated pieces included, and a
-// quoted value inside it or an assignment's value, read with WQL's wildcards as a filter's are.
+// quoted value inside it or an assignment's value, read with WQL's wildcards as a filter's are. In
+// a word that names a task's TaskName, TaskPath or URI (a WQL filter, a hashtable entry) those
+// values are selectors, so one of wildcards only (`LIKE '%'`) counts too.
+const taskProperty = /\b(task(name|path)|uri)\b/i;
+const selectorValues = (word) => [word.replace(/^[^=]*=+/, ''),
+    ...[...word.matchAll(/'([^']*)'|"([^"]*)"/g)].map((m) => m[1] ?? m[2])];
 const mentionsRunnerTask = (word) => [word, ...word.split(',')].some((w) => isRunnerTaskName(w, { letter: true }))
-    || [word.replace(/^[^=]*=+/, ''), ...[...word.matchAll(/'([^']*)'|"([^"]*)"/g)].map((m) => m[1] ?? m[2])]
-        .some((w) => isRunnerTaskName(w, { wql: true, letter: true }));
+    || selectorValues(word).some((w) => isRunnerTaskName(w, { wql: true, letter: !taskProperty.test(word) }));
 const namesRunnerTaskAnywhere = (argvs) => argvs.some(namesRunnerTask) || argvs.some((argv) => argv.some(mentionsRunnerTask));
 
 // The same through Task Scheduler's objects. COM: Schedule.Service, by ProgID or CLSID, in the call
