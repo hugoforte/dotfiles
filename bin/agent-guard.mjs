@@ -265,7 +265,7 @@ const comSpec = /^\$\{?env:comspec\}?,?$/i;
 function launchedReadings(kinds, literals, argvs) {
     const strings = [...literals, ...(argvs.flat().some((w) => comSpec.test(w)) ? ['cmd'] : [])]
         .map((s) => (comSpec.test(s) ? 'cmd' : s));
-    const rootPath = (s) => /^\S+$/.test(s) && namesRunnerRoot(s);
+    const rootPath = (s) => /^\S+$/.test(s) && isRunnerRootPath(s);
     const programs = kinds.programs
         ? [...strings.keys()].filter((i) => !rootPath(strings[i]))
             .sort((a, b) => ruledPrograms.has(commandName(strings[b])) - ruledPrograms.has(commandName(strings[a]))).slice(0, 32)
@@ -363,7 +363,8 @@ function handedCode(argv) {
 // none for another command. Its program is -FilePath or the first word that is not an option; the
 // rest of its words are its arguments, an -ArgumentList string split as the program would split it
 // and an array split at its commas. A piece is kept whole as well, since PowerShell 7 quotes an
-// array element with a space in it. cmd's `start` takes its own /switches before the program, /d,
+// array element with a space in it. An array's items are also joined with spaces and split again,
+// since Windows PowerShell joins them so, and a quoted name may span items. cmd's `start` takes its own /switches before the program, /d,
 // /node and /affinity with a value, and a first quoted word as the window's title; with the quotes
 // already gone, the words after the first are read as a `start` of their own too, its /switches
 // and all.
@@ -376,8 +377,11 @@ const startOptions = {
         'redirectstandarderror', 'credential'],
 };
 const isOption = (name, names) => names.some((n) => n.startsWith(name));
-const argumentWords = (word) => word.split(',').flatMap((piece) => [piece,
-    ...(/[\s"']/.test(piece) ? shellWords(piece.replace(/`([\s\S])/g, '$1'), 'Bash').flat(2) : [])]);
+const reparsed = (text) => shellWords(text.replace(/`([\s\S])/g, '$1'), 'Bash').flat(2);
+const argumentWords = (word) => word.split(',').flatMap((piece) => [piece, ...(/[\s"']/.test(piece) ? reparsed(piece) : [])]);
+const joinedItems = (args) => (args.some((a) => a.includes(','))
+    ? reparsed(args.flatMap((a) => a.split(',')).filter(Boolean).join(' '))
+    : []);
 function launched(argv, titled = true) {
     if (!starters.includes(commandName(argv[0]))) return [];
     let file = null;
@@ -396,7 +400,7 @@ function launched(argv, titled = true) {
         else if (word !== '' && !/^\/\w+$/.test(word)) file = word;
     }
     if (!file) return [];
-    const words = [file, ...args.flatMap(argumentWords)];
+    const words = [file, ...args.flatMap(argumentWords), ...joinedItems(args)];
     return titled && commandName(argv[0]) === 'start' && args.length ? [words, ...launched(['start', ...args], false)] : [words];
 }
 
@@ -542,7 +546,10 @@ const rootPattern = String.raw`(?:(?:\\\\[?.]\\)?[a-z]:[\\/]+${programData}`
     + String.raw`|\$(?:env:|\{env:|\{|\(\$env:)?(?:programdata|allusersprofile)[})]?)[\\/]+(?:elevatedruns|elevat~\d)(?![\w.-])`;
 const runnerRoot = new RegExp(`^${rootPattern}`, 'i');
 const runnerRootAnywhere = new RegExp(`(?<!\\w)${rootPattern}`, 'i');
-const namesRunnerRoot = (word) => runnerRoot.test(word.replace(/^(?:-{1,2}[\w-]+[:=]|\w+=)/, ''));
+const isRunnerRootPath = (word) => runnerRoot.test(word.replace(/^(?:-{1,2}[\w-]+[:=]|\w+=)/, ''));
+// namesRunnerRoot(word): word, or one of its comma-separated pieces (an array's items, which
+// shellWords joins by commas), is a path in the runner's root.
+const namesRunnerRoot = (word) => [word, ...word.split(',').map((piece) => piece.trim())].some(isRunnerRootPath);
 const readsOnly = new Set(['get-content', 'gc', 'cat', 'type', 'more', 'less', 'head', 'tail', 'ls', 'dir',
     'gci', 'get-childitem', 'get-item', 'gi', 'get-itemproperty', 'gp', 'get-itempropertyvalue', 'gpv',
     'test-path', 'resolve-path', 'rvpa', 'get-acl', 'select-string', 'sls', 'grep', 'rg', 'findstr', 'wc',
@@ -669,18 +676,23 @@ const mentionsRunnerTask = (word) => [word, ...word.split(',')].some((w) => isRu
 // selectsRunnerTask(argv): a value compared with a task's TaskName, TaskPath or URI, by `=`, WQL's
 // LIKE or PowerShell's -like or -eq, that may select the task, its wildcards read as WQL's: a
 // TaskName matching it with no letter needed (so `LIKE '%'` counts), or a TaskPath or URI wildcard
-// matching the root folder `\` or the task's URI. The comparison may be inside a word (a WQL
-// filter, whose `\\` is one backslash, or a hashtable entry `TaskName='*'`) or spread over words
+// matching the root folder `\` or the task's URI. PowerShell's -eq compares as text, so its value
+// counts only when it is the task's name. The comparison may be inside a word (a WQL filter, whose
+// `\\` is one backslash, or a hashtable entry `TaskName='*'`) or spread over words
 // (`TaskName = '*'`, `Where-Object TaskName -like *`).
 const selectorProperty = String.raw`\b(task(?:name|path)|uri)`;
-const selectorOperator = String.raw`(?:=|-[ic]?(?:like|eq)\b|like\b)`;
+const selectorOperator = String.raw`(=|-[ic]?(?:like|eq)\b|like\b)`;
 const selectorInWord = new RegExp(
     String.raw`${selectorProperty}\s*${selectorOperator}\s*(?:'([^']*)'|"([^"]*)"|([^\s'"]+))`, 'gi');
 const selectorWords = new RegExp(String.raw`^(?:\$_\.)?${selectorProperty}$`, 'i');
 const selectorOperatorWord = new RegExp(`^${selectorOperator}$`, 'i');
-function selectorMatches(property, value) {
+function selectorMatches(property, operator, value) {
     if (value.length > 260) return false;
-    if (/^taskname$/i.test(property)) return isRunnerTaskName(value, { wql: true });
+    const equality = /^-[ic]?eq$/i.test(operator);
+    if (/^taskname$/i.test(property)) {
+        return equality ? value.trim().toLowerCase() === 'elevated runs' : isRunnerTaskName(value, { wql: true });
+    }
+    if (equality) return false;
     const parts = wildcardParts(value, true);
     const target = /^taskpath$/i.test(property) ? '\\' : '\\elevated runs';
     return parts.some((p) => p.many || p.one || p.set) && matchesWildcards(parts, target);
@@ -688,10 +700,10 @@ function selectorMatches(property, value) {
 const selectsRunnerTask = (argv) => argv.some((word, i) => {
     const spread = selectorWords.exec(word);
     if (spread && selectorOperatorWord.test(argv[i + 1] ?? '') && i + 2 < argv.length) {
-        return selectorMatches(spread[1], argv[i + 2]);
+        return selectorMatches(spread[1], argv[i + 1], argv[i + 2]);
     }
-    return [...word.matchAll(selectorInWord)].some(([, property, single, double, bare]) => selectorMatches(property,
-        bare ?? (single ?? double).replace(/\\\\/g, '\\')));
+    return [...word.matchAll(selectorInWord)].some(([, property, operator, single, double, bare]) => selectorMatches(property,
+        operator, bare ?? (single ?? double).replace(/\\\\/g, '\\')));
 });
 const namesRunnerTaskAnywhere = (argvs) => argvs.some(namesRunnerTask)
     || argvs.some((argv) => argv.some(mentionsRunnerTask)) || argvs.some(selectsRunnerTask);

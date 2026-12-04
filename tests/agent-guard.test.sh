@@ -670,6 +670,31 @@ assert_eq "Invoke-CimMethod Start on a WQL URI folder filter is allowed" "allow"
     "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"URI LIKE '\\\\dotfiles\\\\%'\" | Invoke-CimMethod -MethodName Start")"
 assert_eq "a regex with a bracket set in a call that starts another task is allowed" "allow" \
     "$(decision PowerShell "Start-ScheduledTask -TaskName 'dotfiles sync'; \$n = 'Ab1' -replace '[^a-z]*', ''")"
+# Start-Process joins an argument array with spaces, so a quoted name may span its items.
+assert_eq "Start-Process schtasks with Elevated runs quoted across @() items is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList @('/run','/tn','\"Elevated','runs\"')")"
+assert_eq "Start-Process schtasks with Elevated runs quoted across spaced items is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList '/run', '/tn', '\"Elevated', 'runs\"'")"
+assert_eq "Start-Process schtasks /query with Elevated runs quoted across items is allowed" "allow" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList @('/query','/tn','\"Elevated','runs\"')")"
+# A path in the runner's root among an array's items.
+assert_eq "Set-Content with the runner's root in an @() path array is refused" "deny" \
+    "$(decision PowerShell "Set-Content -Path @('scratch.txt', 'C:\ProgramData\ElevatedRuns\probe.txt') -Value x")"
+assert_eq "Remove-Item with the runner's root in an @() array is refused" "deny" \
+    "$(decision PowerShell "Remove-Item @('a.txt','C:\ProgramData\ElevatedRuns\inbox\r.json')")"
+assert_eq "Set-Content with the runner's root in a comma list is refused" "deny" \
+    "$(decision PowerShell "Set-Content -Path 'scratch.txt','C:\ProgramData\ElevatedRuns\probe.txt' -Value x")"
+assert_eq "Get-Content with the runner's root in an @() array is allowed" "allow" \
+    "$(decision PowerShell "Get-Content @('a.txt','C:\ProgramData\ElevatedRuns\inbox\r.json')")"
+# PowerShell's -eq compares as text, with no wildcards.
+assert_eq "Start-ScheduledTask on tasks named a literal * by Where-Object -eq is allowed" "allow" \
+    "$(decision PowerShell "Get-ScheduledTask | Where-Object TaskName -eq '*' | Start-ScheduledTask")"
+assert_eq "Start-ScheduledTask on tasks named a literal * by a -ceq script block is allowed" "allow" \
+    "$(decision PowerShell "Get-ScheduledTask | Where-Object { \$_.TaskName -ceq '*' } | Start-ScheduledTask")"
+assert_eq "Start-ScheduledTask on Elevated runs picked by Where-Object -ieq is refused" "deny" \
+    "$(decision PowerShell "Get-ScheduledTask | Where-Object TaskName -ieq 'ELEVATED RUNS' | Start-ScheduledTask")"
+assert_eq "Start-ScheduledTask on every task picked by a -like script block is refused" "deny" \
+    "$(decision PowerShell "Get-ScheduledTask | Where-Object { \$_.TaskName -like '*' } | Start-ScheduledTask")"
 
 # A program launched by a method call (.NET's Process.Start, WScript.Shell's Run and Exec,
 # Shell.Application's ShellExecute) or by xargs, judged as the command it launches.
