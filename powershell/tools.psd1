@@ -9,6 +9,8 @@
 #   Optional    the name of the option this entry belongs to; omit for every machine
 #   Note        what it is, or - for manual entries - what you have to do
 #   Url         optional, for manual entries that need a page
+#   MinVersion  optional, on a uv entry: the oldest release it accepts. An older installed one
+#               counts as missing and is reinstalled at this version or newer
 #   Configure   optional, not on a manual entry: a script, relative to the root of the repo whose
 #               manifest declares it, run once the program is present to set it up, on every run,
 #               the sync's included. It takes -Check, changes only what has drifted, and exits
@@ -29,7 +31,8 @@
 # InstallArgs and Present as above.
 #
 # Entries install only when missing; nothing here is ever upgraded or uninstalled by the
-# installer. Add a tool, push, and every machine picks it up on its next sync.
+# installer, except a uv tool older than its entry's MinVersion, when no copy of it is running.
+# Add a tool, push, and every machine picks it up on its next sync.
 #
 # Every machine gets every entry, except optional ones: a machine opts into an option by listing
 # its name under OptionalTools in an overlay's machines/<KEY>.psd1 or in
@@ -122,8 +125,11 @@
 
         # --- uv tools ---------------------------------------------------------------------
 
+        # MinVersion: older releases quarantine healthy logins as refresh-token-dead and stop
+        # reading usage, so cswap auto never switches. macos/install-cswap-agent.sh reads it too.
         @{ Id = 'claude-swap'
            Source = 'uv'
+           MinVersion = '1.3.0'
            Optional = 'claude-swap'
            Note = 'Keeps several Claude logins for ~/.claude and switches between them (cswap); cswap auto moves to another account before the 5-hour or 7-day limit. See README, "Claude accounts"' }
 

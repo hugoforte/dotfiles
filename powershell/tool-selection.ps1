@@ -122,12 +122,58 @@ function Test-InstallerEntry {
     }
 }
 
-# The tools `uv tool list` reports installed. It prints each tool as "<name> v<version>", followed
-# by a "- <executable>" line per command the tool put on PATH, or "No tools installed".
-function Get-UvToolNames {
+# The version of each tool `uv tool list` reports installed, by name, without the leading v. It
+# prints each tool as "<name> v<version>", followed by a "- <executable>" line per command the
+# tool put on PATH, or "No tools installed".
+function Get-UvToolVersions {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$ListOutput)
 
-    return @($ListOutput -split "`r?`n" | Where-Object { $_ -match '^\S+ v\d' } | ForEach-Object { ($_ -split ' ')[0] })
+    $versions = @{}
+    foreach ($line in ($ListOutput -split "`r?`n")) {
+        if ($line -match '^(\S+) v(\d\S*)') { $versions[$Matches[1]] = $Matches[2] }
+    }
+    return $versions
+}
+
+# The processes, of those given (Win32_Process objects, or anything with an ExecutablePath), that
+# run from uv tool Id's environment under ToolDir, the directory `uv tool dir` prints. uv cannot
+# replace a tool while one runs. An unknown ToolDir fails: "none running" would be a guess.
+function Select-UvToolProcesses {
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ToolDir,
+        [Parameter(Mandatory)][string]$Id,
+        [AllowEmptyCollection()][object[]]$Processes = @()
+    )
+
+    if (-not $ToolDir) { throw "uv tool dir gave no directory, so whether $Id is running is unknown" }
+    $root = (Join-Path $ToolDir.TrimEnd('\') $Id) + '\'
+    return @($Processes | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+    })
+}
+
+# Whether an installed uv tool meets its entry's MinVersion: any installed version does when the
+# entry names none, and a tool that is not installed never does. Versions compare by their release
+# numbers, so 1.10.0 is newer than 1.3.0; a pre-release suffix (1.3.0b1) counts as its release.
+function Test-UvToolCurrent {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Installed,
+        [AllowNull()][AllowEmptyString()][string]$MinVersion
+    )
+
+    if (-not $Installed) { return $false }
+    if (-not $MinVersion) { return $true }
+    return ((ConvertTo-ReleaseVersion $Installed) -ge (ConvertTo-ReleaseVersion $MinVersion))
+}
+
+function ConvertTo-ReleaseVersion {
+    param([Parameter(Mandatory)][string]$Version)
+
+    if ($Version -notmatch '^(\d+(\.\d+){0,3})') { throw "Cannot read '$Version' as a version (expected numbers such as 1.3.0)" }
+    # [version] ranks 1.3 below 1.3.0, so every version gets all four parts.
+    $parts = @($Matches[1] -split '\.')
+    while ($parts.Count -lt 4) { $parts += '0' }
+    return [version]($parts -join '.')
 }
 
 # Whether a program whose display name matches DisplayName (a -like wildcard) is in Listed - the

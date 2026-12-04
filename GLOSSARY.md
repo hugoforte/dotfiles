@@ -135,7 +135,7 @@ _Avoid_: manifest (that is the tools one), catalogue, index
 ### Tools
 
 **Manifest**:
-`powershell/tools.psd1`, in this repo and in any overlay that ships one: the tools and programs a machine needs, declared. The manifests merge, and a tool id may appear in only one. Entries install only when missing; nothing is ever upgraded or uninstalled, because a program on the machine and not in the manifest was installed on purpose.
+`powershell/tools.psd1`, in this repo and in any overlay that ships one: the tools and programs a machine needs, declared. The manifests merge, and a tool id may appear in only one. Entries install only when missing; nothing is ever upgraded or uninstalled, because a program on the machine and not in the manifest was installed on purpose. The one exception is a uv tool older than its entry's `MinVersion`, which is reinstalled at that version or newer.
 _Avoid_: package list, registry (that is the secrets one), tools file
 
 **Deferred entry**:

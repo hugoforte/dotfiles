@@ -51,7 +51,8 @@ testable yet:
 | `powershell/native.ps1` | the command is an argument, and the verdict is the exit code | #15 |
 | `bin/md-lint.mjs`'s `markdownlintArguments` and `hasOwnConfig` | exported, and the script only acts when run directly | this change |
 | `powershell/user-path.ps1`'s `Add-PathEntry` | the PATH list is an argument; `Add-UserPathEntry` applies it and is not run | this change |
-| `powershell/tool-selection.ps1` | which entries a machine gets, the release asset, the installed-program match and the reading of `uv tool list` are functions of their arguments; `install-tools.ps1` reads the registry, runs uv and downloads | this change |
+| `powershell/tool-selection.ps1` | which entries a machine gets, the release asset, the installed-program match, the reading of `uv tool list`, a uv tool's `MinVersion` check and picking the processes that run from a uv tool's environment are functions of their arguments; `install-tools.ps1` reads the registry, runs uv and downloads | this change |
+| `powershell/cswap-task.ps1` | the scheduled task's command is built from the cswap and log paths it is given, and each test runs a tick in a child `powershell.exe` against a stub `cswap.cmd` under `TestDrive:` | this change |
 | `powershell/github-release.ps1` | the repo, pattern and directory are arguments; GitHub and `gh` are Pester mocks of `Invoke-RestMethod`, `Invoke-WebRequest` and `Invoke-Native`, so no request reaches GitHub and `gh` is never run; `Get-HttpStatusCode` reads a real error from an `HttpListener` on localhost, and the test is skipped, saying why, where one cannot bind | this change |
 | `ai/helpers/overlays.sh` and `powershell/overlays.ps1` | the machine.local.psd1, the overlays and the computer name are fixtures; each rule is asked through the interface, and `overlays-parity.test.sh` diffs what both languages read of one fixture, on Windows only | hugoforte/dotfiles#67 |
 | `ai/helpers/leak-check.sh` | the repo is a fixture git repo, the terms are fake (from `LEAK_CHECK_TERMS` or a fixture overlay), and `gh` is a stub that prints a pull request's text | hugoforte/dotfiles#70 |
@@ -63,7 +64,7 @@ testable yet:
 | `macos/deploy-secrets.sh` | `HOME`, the registries and the checkouts are fixtures, and `sops` is a stub that "decrypts" by dropping a prefix | this change |
 | `macos/sync.sh` | the repo and the overlay repo are clones of fixture origins, so its pulls are real; `brew` and `sops` are stubs | this change |
 | `macos/install-sync-agent.sh` | `HOME` is a fixture and `launchctl` a stub; where `plutil` exists the plist must pass its lint | this change |
-| `macos/install-cswap-agent.sh` | `HOME` is a fixture, `launchctl` (which remembers what it loaded) and `cswap` are stubs, and `PATH` holds only them and the system's tools; the agent's command is run through `/bin/sh` against the stub; where `plutil` exists the plist must pass its lint | this change |
+| `macos/install-cswap-agent.sh` | `HOME` is a fixture, `launchctl` (which remembers what it loaded), `cswap` (which reports a version) and `uv` (which installs a current `cswap`) are stubs, and `PATH` holds only them and the system's tools; the agent's command is run through `/bin/sh` against the stub; where `plutil` exists the plist must pass its lint | this change |
 
 **Everything else is untestable on purpose, not by oversight.** `setup.ps1`, `sync.ps1`,
 `install-sync-task.ps1`, `install-cswap-task.ps1`, and `install-tools.ps1` / `deploy-secrets.ps1` without `-Check` read

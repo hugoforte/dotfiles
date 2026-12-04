@@ -8,7 +8,8 @@
 #   install-tools.ps1 -PassThru    also return the result object, for a caller that reads it
 #
 # Idempotent: entries install only when missing. Nothing is ever upgraded or uninstalled -
-# a program on the machine and not in the manifest was installed on purpose. An entry with a
+# a program on the machine and not in the manifest was installed on purpose - except a uv tool
+# older than its entry's MinVersion, which is reinstalled when no copy of it is running. An entry with a
 # Configure script has it run once the program is present, on every run.
 #
 # Optional entries install only on a machine that opts into them, in machine.local.psd1 or in an
@@ -31,6 +32,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "tool-selection.ps1")
 . (Join-Path $PSScriptRoot "overlays.ps1")
 . (Join-Path $PSScriptRoot "native.ps1")
+. (Join-Path $PSScriptRoot "uv-tool-processes.ps1")
 . (Join-Path $PSScriptRoot "github-release.ps1")
 
 $manifestPath = Join-Path $PSScriptRoot "tools.psd1"
@@ -121,13 +123,19 @@ $script:uvTools = $null
 function Get-UvTools {
     if ($null -ne $script:uvTools) { return $script:uvTools }
     $list = Invoke-Native uv tool list
-    $script:uvTools = @(if ($list.Ok) { Get-UvToolNames -ListOutput $list.Output })
+    if (-not $list.Ok) { Warn "uv tool list failed, so every uv tool reads as missing: $($list.Output)" }
+    $script:uvTools = if ($list.Ok) { Get-UvToolVersions -ListOutput $list.Output } else { @{} }
     return $script:uvTools
 }
 
+# Installed, and no older than the entry's MinVersion; an older one is named, so the reinstall
+# that follows (or -Check's "missing") has its reason.
 function Test-UvTool {
-    param([string]$Id)
-    return ((Get-UvTools) -contains $Id)
+    param([hashtable]$Tool)
+    $installed = (Get-UvTools)[$Tool.Id]
+    $current = Test-UvToolCurrent -Installed $installed -MinVersion $Tool.MinVersion
+    if ($installed -and -not $current) { Warn "$($Tool.Id) $installed is older than its MinVersion $($Tool.MinVersion)" }
+    return $current
 }
 
 $script:installedPrograms = $null
@@ -167,9 +175,31 @@ function Install-NpmPackage {
     return ($LASTEXITCODE -eq 0)
 }
 
+# With a MinVersion, as a requirement uv records, and with --force, which replaces an older copy
+# already installed. uv cannot replace a copy that is running: it fails partway, having removed
+# the tool's libraries, so the tool is broken until a later install. A running one, or one whose
+# state cannot be read, is left alone and counts as a failure, so the next run tries again. The
+# check runs whether or not `uv tool list` named the tool, since a failed list reads as empty.
 function Install-UvTool {
-    param([string]$Id)
-    $install = Invoke-Native uv tool install $Id
+    param([hashtable]$Tool)
+    $Id = $Tool.Id
+    if ($Tool.MinVersion) {
+        try {
+            $running = @(Get-UvToolProcesses $Id)
+        } catch {
+            Say "  $Id`: not reinstalled: $($_.Exception.Message)" Yellow
+            return $false
+        }
+        if ($running.Count) {
+            Say "  $Id is running (process $(($running | ForEach-Object { $_.ProcessId }) -join ', ')); stop it and run install-tools.ps1 again. For claude-swap, powershell\install-cswap-task.ps1 stops, upgrades and restarts it" Yellow
+            return $false
+        }
+    }
+    $install = if ($Tool.MinVersion) {
+        Invoke-Native uv tool install --force "$Id>=$($Tool.MinVersion)"
+    } else {
+        Invoke-Native uv tool install $Id
+    }
     if (-not $install.Ok) { Say "  $Id`: $($install.Output)" Yellow }
     return $install.Ok
 }
@@ -303,7 +333,7 @@ foreach ($tool in $tools) {
     switch ($source) {
         'winget' { $present = Test-WingetPackage $id }
         'npm'    { $present = Test-NpmPackage $id }
-        'uv'     { $present = Test-UvTool $id }
+        'uv'     { $present = Test-UvTool $tool }
         { $_ -in 'github-release', 'download' } { $present = Test-InstalledProgram $tool }
     }
 
@@ -328,7 +358,7 @@ foreach ($tool in $tools) {
         switch ($source) {
             'winget' { $installed = Install-WingetPackage $id }
             'npm'    { $installed = Install-NpmPackage $id }
-            'uv'     { $installed = Install-UvTool $id }
+            'uv'     { $installed = Install-UvTool $tool }
             { $_ -in 'github-release', 'download' } { $installed = Install-Downloaded $tool }
         }
 
