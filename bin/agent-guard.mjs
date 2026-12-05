@@ -129,12 +129,29 @@ function thisMachine() {
 // (with their options, and the values prefixValued names), cmd's `call`, `if <condition>` and `@`,
 // a shell keyword such as `then` or `do`, and a dot-source.
 // PowerShell takes typographic dashes and quotes as plain ones, and quoted strings joined by `+`
-// as one string as well as each. In Bash and PowerShell `{}` is a word, as find and xargs take
-// it. In PowerShell, a call that launches a program or runs code by a method (launches) has its
+// as one string as well as each. An array literal is one word of its items joined by commas
+// (collapsedArrays), as `'a','b'` is. In Bash and PowerShell `{}` is a word, as find and xargs
+// take it. In PowerShell, a call that launches a program or runs code by a method (launches) has its
 // quoted strings read as the commands it may run too, also added at the end (launchedReadings).
 const placeholder = /\u0001(\d+)\u0002/g;
 const powerShellQuoted = /@'[ \t]*\r?\n[\s\S]*?\r?\n'@|@"[ \t]*\r?\n[\s\S]*?\r?\n"@|'(?:[^']|'')*'|"(?:[^"`]|`[\s\S]|"")*"/g;
 const cmdQuoted = /"[^"]*"/g;
+// collapsedArrays(text): each innermost `@(…)`, `$(…)` or `(…)`, a type cast before it dropped,
+// whose items are quoted strings (as placeholders), at least one, and variables, as one word of
+// them joined by commas. A `(…)` straight after a word is a method's arguments and is left alone,
+// unless the word is a parameter (`-ArgumentList(…)`), which PowerShell binds the array to; the
+// word then gets a space before it. No pattern here backtracks, so a long or deeply nested array
+// cannot hang the hook.
+const arrayLiteral = /((?:\[[\w.]+(?:\[\])?\])*)([@$]?)\(([^()]*)\)/g;
+const arrayItem = /^(\u0001\d+\u0002|\$[\w:]+)$/;
+const collapsedArrays = (text) => text.replace(arrayLiteral, (whole, cast, sigil, inner, at) => {
+    const items = inner.split(/[\s,;]+/).filter(Boolean);
+    const before = text.slice(Math.max(0, at - 64), at);
+    const glued = !cast && !sigil && /[\w.\])}]$/.test(before);
+    if (glued && !/(^|[\s:])-[a-z][\w-]*$/i.test(before)) return whole;
+    if (!items.every((item) => arrayItem.test(item)) || !items.some((item) => item.startsWith('\u0001'))) return whole;
+    return (glued ? ' ' : '') + items.join(',');
+});
 const prefixCommands = new Set(['env', 'command', 'exec', 'nohup', 'time', 'timeout', 'nice', 'builtin', 'call',
     'busybox', 'if', 'then', 'do', 'else', 'elif', 'while', 'until', '!']);
 // The options of a prefix command that take the next word as their value.
@@ -172,6 +189,11 @@ function shellWords(text, tool) {
             literals.push(strings[a] + strings[b]);
             return keep(literals.at(-1));
         });
+    }
+    for (let pass = 0; powerShell && pass < 16; pass++) {
+        const collapsed = collapsedArrays(hidden);
+        if (collapsed === hidden) break;
+        hidden = collapsed;
     }
     if (!cmd) hidden = hidden.replace(/\{\}/g, keep);
     hidden = cmd ? uncareted(hidden) : hidden.replace(powerShell ? /`([ \t])/g : /\\([ \t])/g, (_, space) => keep(space));
@@ -243,7 +265,7 @@ const comSpec = /^\$\{?env:comspec\}?,?$/i;
 function launchedReadings(kinds, literals, argvs) {
     const strings = [...literals, ...(argvs.flat().some((w) => comSpec.test(w)) ? ['cmd'] : [])]
         .map((s) => (comSpec.test(s) ? 'cmd' : s));
-    const rootPath = (s) => /^\S+$/.test(s) && namesRunnerRoot(s);
+    const rootPath = (s) => /^\S+$/.test(s) && isRunnerRootPath(s);
     const programs = kinds.programs
         ? [...strings.keys()].filter((i) => !rootPath(strings[i]))
             .sort((a, b) => ruledPrograms.has(commandName(strings[b])) - ruledPrograms.has(commandName(strings[a]))).slice(0, 32)
@@ -341,7 +363,8 @@ function handedCode(argv) {
 // none for another command. Its program is -FilePath or the first word that is not an option; the
 // rest of its words are its arguments, an -ArgumentList string split as the program would split it
 // and an array split at its commas. A piece is kept whole as well, since PowerShell 7 quotes an
-// array element with a space in it. cmd's `start` takes its own /switches before the program, /d,
+// array element with a space in it. An array's items are also joined with spaces and split again,
+// since Windows PowerShell joins them so, and a quoted name may span items. cmd's `start` takes its own /switches before the program, /d,
 // /node and /affinity with a value, and a first quoted word as the window's title; with the quotes
 // already gone, the words after the first are read as a `start` of their own too, its /switches
 // and all.
@@ -354,8 +377,11 @@ const startOptions = {
         'redirectstandarderror', 'credential'],
 };
 const isOption = (name, names) => names.some((n) => n.startsWith(name));
-const argumentWords = (word) => word.split(',').flatMap((piece) => [piece,
-    ...(/[\s"']/.test(piece) ? shellWords(piece.replace(/`([\s\S])/g, '$1'), 'Bash').flat(2) : [])]);
+const reparsed = (text) => shellWords(text.replace(/`([\s\S])/g, '$1'), 'Bash').flat(2);
+const argumentWords = (word) => word.split(',').flatMap((piece) => [piece, ...(/[\s"']/.test(piece) ? reparsed(piece) : [])]);
+const joinedItems = (args) => (args.some((a) => a.includes(','))
+    ? reparsed(args.flatMap((a) => a.split(',')).filter(Boolean).join(' '))
+    : []);
 function launched(argv, titled = true) {
     if (!starters.includes(commandName(argv[0]))) return [];
     let file = null;
@@ -374,7 +400,7 @@ function launched(argv, titled = true) {
         else if (word !== '' && !/^\/\w+$/.test(word)) file = word;
     }
     if (!file) return [];
-    const words = [file, ...args.flatMap(argumentWords)];
+    const words = [file, ...args.flatMap(argumentWords), ...joinedItems(args)];
     return titled && commandName(argv[0]) === 'start' && args.length ? [words, ...launched(['start', ...args], false)] : [words];
 }
 
@@ -520,7 +546,10 @@ const rootPattern = String.raw`(?:(?:\\\\[?.]\\)?[a-z]:[\\/]+${programData}`
     + String.raw`|\$(?:env:|\{env:|\{|\(\$env:)?(?:programdata|allusersprofile)[})]?)[\\/]+(?:elevatedruns|elevat~\d)(?![\w.-])`;
 const runnerRoot = new RegExp(`^${rootPattern}`, 'i');
 const runnerRootAnywhere = new RegExp(`(?<!\\w)${rootPattern}`, 'i');
-const namesRunnerRoot = (word) => runnerRoot.test(word.replace(/^(?:-{1,2}[\w-]+[:=]|\w+=)/, ''));
+const isRunnerRootPath = (word) => runnerRoot.test(word.replace(/^(?:-{1,2}[\w-]+[:=]|\w+=)/, ''));
+// namesRunnerRoot(word): word, or one of its comma-separated pieces (an array's items, which
+// shellWords joins by commas), is a path in the runner's root.
+const namesRunnerRoot = (word) => [word, ...word.split(',').map((piece) => piece.trim())].some(isRunnerRootPath);
 const readsOnly = new Set(['get-content', 'gc', 'cat', 'type', 'more', 'less', 'head', 'tail', 'ls', 'dir',
     'gci', 'get-childitem', 'get-item', 'gi', 'get-itemproperty', 'gp', 'get-itempropertyvalue', 'gpv',
     'test-path', 'resolve-path', 'rvpa', 'get-acl', 'select-string', 'sls', 'grep', 'rg', 'findstr', 'wc',
@@ -565,46 +594,119 @@ function pipesOutOfRoot(argvs) {
 // variable or picked out by Where-Object in the same call counts. Reading it, and ending a run,
 // are allowed. The objects' routes follow the task commands.
 const taskCmdlet = /^(get|start|set|register|unregister|enable|disable)-scheduledtask$/;
+// An array handed to a native program arrives as its items (`schtasks @('/run','/tn','x')`), which
+// shellWords joined by commas, so the words of schtasks and the task cmdlets are read split at
+// their commas as well.
+const withArrayItems = (argv) => argv.flatMap((w) => (w.includes(',') ? [w, ...w.split(',')] : [w]));
 const changesTask = (argv) => {
     const name = commandName(argv[0]);
-    if (name === 'schtasks') return argv.some((w) => /^(\/{1,2}|-)(run|change|delete|create)$/i.test(w));
+    if (name === 'schtasks') {
+        return withArrayItems(argv).some((w) => /^(\/{1,2}|-)(run|change|delete|create)$/i.test(w));
+    }
     return taskCmdlet.test(name) && name !== 'get-scheduledtask';
 };
-// matchesWildcards(pattern, text, many, one): pattern, whose characters in many stand for any run
-// and in one for any single character, matches all of text. Linear in both, so a word made of
-// wildcards cannot hang the hook the way a backtracking RegExp would.
-function matchesWildcards(pattern, text, many, one) {
+// wildcardParts(pattern, wql): pattern as parts, each { many } for any run of characters (`*`, and
+// WQL's `%` when wql), { one } for any single character (`?`, and WQL's `_`), or { test } of one
+// character: a literal, or a bracket set as PowerShell's wildcards and WQL's LIKE take it (`[E]`,
+// `[a-f]`, and in WQL `[^x]`). A `[` with no `]` after it is a literal. Case is ignored, as Task
+// Scheduler and WQL ignore it.
+function bracketSet(body, wql) {
+    const negated = wql && body.length > 1 && body.startsWith('^');
+    const chars = negated ? body.slice(1) : body;
+    const ranges = [];
+    for (let i = 0; i < chars.length; i++) {
+        const ranged = chars[i + 1] === '-' && i + 2 < chars.length;
+        ranges.push([chars[i], ranged ? chars[i + 2] : chars[i]]);
+        if (ranged) i += 2;
+    }
+    const inSet = (c) => [c.toLowerCase(), c.toUpperCase()]
+        .some((x) => ranges.some(([low, high]) => x >= low && x <= high));
+    return { set: true, test: (c) => inSet(c) !== negated };
+}
+function wildcardParts(pattern, wql) {
+    const parts = [];
+    for (let i = 0; i < pattern.length; i++) {
+        const c = pattern[i];
+        const close = c === '[' ? pattern.indexOf(']', i + 2) : -1;
+        if (c === '*' || (wql && c === '%')) parts.push({ many: true });
+        else if (c === '?' || (wql && c === '_')) parts.push({ one: true });
+        else if (close > 0) {
+            parts.push(bracketSet(pattern.slice(i + 1, close), wql));
+            i = close;
+        } else parts.push({ literal: c, test: (t) => t === c.toLowerCase() });
+    }
+    return parts;
+}
+// matchesWildcards(parts, text): the parts of a pattern match all of text, which is lower case.
+// Linear in both, so a word made of wildcards cannot hang the hook the way a backtracking RegExp
+// would.
+function matchesWildcards(parts, text) {
     let row = [true, ...Array(text.length).fill(false)];
-    for (const c of pattern) {
-        const next = [many.includes(c) && row[0]];
+    for (const part of parts) {
+        const next = [Boolean(part.many) && row[0]];
         for (let j = 1; j <= text.length; j++) {
-            next[j] = many.includes(c) ? next[j - 1] || row[j] : row[j - 1] && (one.includes(c) || c === text[j - 1]);
+            next[j] = part.many ? next[j - 1] || row[j] : row[j - 1] && (Boolean(part.one) || part.test(text[j - 1]));
         }
         row = next;
     }
     return row[text.length];
 }
 // isRunnerTaskName(text, { wql, letter }): text, after its last backslash, is `Elevated runs` or
-// a wildcard for it: `*` and `?`, and WQL's `%` and `_` when wql. A wildcard needs a letter in it
-// when letter, so a bare `*` or `%` (ForEach-Object's alias) is not taken for the task.
+// a wildcard for it: `*`, `?` and bracket sets, and WQL's `%` and `_` when wql. A wildcard needs a
+// letter of its own, outside a bracket set, when letter, so a bare `*` or `%` (ForEach-Object's
+// alias) or a regex such as `[a-z]*` is not taken for the task.
 const isRunnerTaskName = (text, { wql = false, letter = false } = {}) => {
-    const task = text.trim().split('\\').pop().toLowerCase();
-    const [many, one] = wql ? ['*%', '?_'] : ['*', '?'];
-    if (![...task].some((c) => many.includes(c) || one.includes(c))) return task === 'elevated runs';
-    return task.length <= 260 && (!letter || /[a-z]/.test(task)) && matchesWildcards(task, 'elevated runs', many, one);
+    const task = text.trim().split('\\').pop();
+    if (task.length > 260) return false;
+    const parts = wildcardParts(task, wql);
+    if (!parts.some((p) => p.many || p.one || p.set)) return task.toLowerCase() === 'elevated runs';
+    return (!letter || parts.some((p) => /[a-z]/i.test(p.literal ?? ''))) && matchesWildcards(parts, 'elevated runs');
 };
 const namesRunnerTask = (argv) => {
     const name = commandName(argv[0]);
     if (argv.length === 1 && isRunnerTaskName(argv[0])) return true;
     return (name === 'schtasks' || taskCmdlet.test(name))
-        && argv.slice(1).some((word) => isRunnerTaskName(word.replace(/^-[\w-]+:/, '')));
+        && withArrayItems(argv.slice(1)).some((word) => isRunnerTaskName(word.replace(/^-[\w-]+:/, '')));
 };
 // mentionsRunnerTask(word): any word naming the task, its comma-separated pieces included, and a
 // quoted value inside it or an assignment's value, read with WQL's wildcards as a filter's are.
 const mentionsRunnerTask = (word) => [word, ...word.split(',')].some((w) => isRunnerTaskName(w, { letter: true }))
     || [word.replace(/^[^=]*=+/, ''), ...[...word.matchAll(/'([^']*)'|"([^"]*)"/g)].map((m) => m[1] ?? m[2])]
         .some((w) => isRunnerTaskName(w, { wql: true, letter: true }));
-const namesRunnerTaskAnywhere = (argvs) => argvs.some(namesRunnerTask) || argvs.some((argv) => argv.some(mentionsRunnerTask));
+// selectsRunnerTask(argv): a value compared with a task's TaskName, TaskPath or URI, by `=`, WQL's
+// LIKE or PowerShell's -like or -eq, that may select the task, its wildcards read as WQL's: a
+// TaskName matching it with no letter needed (so `LIKE '%'` counts), or a TaskPath or URI wildcard
+// matching the root folder `\` or the task's URI. PowerShell's -eq compares as text, so its value
+// counts only when it is the task's name. The comparison may be inside a word (a WQL filter, whose
+// `\\` is one backslash, or a hashtable entry `TaskName='*'`) or spread over words
+// (`TaskName = '*'`, `Where-Object TaskName -like *`).
+const selectorProperty = String.raw`\b(task(?:name|path)|uri)`;
+const selectorOperator = String.raw`(=|-[ic]?(?:like|eq)\b|like\b)`;
+const selectorInWord = new RegExp(
+    String.raw`${selectorProperty}\s*${selectorOperator}\s*(?:'([^']*)'|"([^"]*)"|([^\s'"]+))`, 'gi');
+const selectorWords = new RegExp(String.raw`^(?:\$_\.)?${selectorProperty}$`, 'i');
+const selectorOperatorWord = new RegExp(`^${selectorOperator}$`, 'i');
+function selectorMatches(property, operator, value) {
+    if (value.length > 260) return false;
+    const equality = /^-[ic]?eq$/i.test(operator);
+    if (/^taskname$/i.test(property)) {
+        return equality ? value.trim().toLowerCase() === 'elevated runs' : isRunnerTaskName(value, { wql: true });
+    }
+    if (equality) return false;
+    const parts = wildcardParts(value, true);
+    const target = /^taskpath$/i.test(property) ? '\\' : '\\elevated runs';
+    return parts.some((p) => p.many || p.one || p.set) && matchesWildcards(parts, target);
+}
+const selectsRunnerTask = (argv) => argv.some((word, i) => {
+    const spread = selectorWords.exec(word);
+    if (spread && selectorOperatorWord.test(argv[i + 1] ?? '') && i + 2 < argv.length) {
+        return selectorMatches(spread[1], argv[i + 1], argv[i + 2]);
+    }
+    return [...word.matchAll(selectorInWord)].some(([, property, operator, single, double, bare]) => selectorMatches(property,
+        operator, bare ?? (single ?? double).replace(/\\\\/g, '\\')));
+});
+const namesRunnerTaskAnywhere = (argvs) => argvs.some(namesRunnerTask)
+    || argvs.some((argv) => argv.some(mentionsRunnerTask)) || argvs.some(selectsRunnerTask);
 
 // The same through Task Scheduler's objects. COM: Schedule.Service, by ProgID or CLSID, in the call
 // with a method that runs, registers or deletes a task, or sets its Enabled, called on an object

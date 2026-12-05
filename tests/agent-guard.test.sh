@@ -602,6 +602,100 @@ assert_eq "Invoke-CimMethod Start on another task inside ForEach-Object is allow
 assert_eq "many wildcards in a call that starts a task answer at once" "allow" \
     "$(decision PowerShell "Get-ScheduledTask x | Invoke-CimMethod -MethodName Start; echo '%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%z'; echo '****************************************z'")"
 
+# An -ArgumentList given as an array literal, and task names given as WQL or PowerShell bracket
+# sets or as a WQL pattern of wildcards only.
+assert_eq "Start-Process schtasks with an @() argument array on Elevated runs is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList @('/run','/tn','\"Elevated runs\"')")"
+assert_eq "Start-Process schtasks with a spaced @() argument array is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList @(\"/run\", \"/tn\", \"Elevated runs\")")"
+assert_eq "Start-Process schtasks with an @() argument array over several lines is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList @(${nl}    '/run'${nl}    '/tn'${nl}    'Elevated runs'${nl})")"
+assert_eq "Start-Process schtasks with a parenthesized argument array is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList ('/run','/tn','Elevated runs')")"
+assert_eq "saps schtasks with a positional @() argument array is refused" "deny" \
+    "$(decision PowerShell "saps schtasks @('/run','/tn','Elevated runs') -NoNewWindow")"
+assert_eq "Start-Process schtasks /query with an @() argument array is allowed" "allow" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList @('/query','/tn','Elevated runs')")"
+assert_eq "Start-Process with an ordinary @() argument array is allowed" "allow" \
+    "$(decision PowerShell "Start-Process notepad -ArgumentList @('a.txt', 'b.txt') -Wait")"
+assert_eq "Invoke-CimMethod Start on a WQL [E]levated runs filter is refused" "deny" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"TaskName LIKE '[E]levated runs'\" | Invoke-CimMethod -MethodName Start")"
+assert_eq "Invoke-CimMethod Start on a WQL range filter for Elevated runs is refused" "deny" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -Query \"SELECT * FROM MSFT_ScheduledTask WHERE TaskName LIKE '[D-F]levated run[a-z]'\" | Invoke-CimMethod -MethodName Start")"
+assert_eq "Invoke-CimMethod Start on a WQL negated set for Elevated runs is refused" "deny" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"TaskName LIKE '[^x]levated runs'\" | Invoke-CimMethod -MethodName Start")"
+assert_eq "Start-ScheduledTask on a bracket wildcard for Elevated runs is refused" "deny" \
+    "$(decision PowerShell "Get-ScheduledTask -TaskName '[E]levated runs' | Start-ScheduledTask")"
+assert_eq "schtasks /run on a bracket wildcard for a longer name is allowed" "allow" \
+    "$(decision PowerShell "schtasks /run /tn '[E]levated runs backup'")"
+assert_eq "Invoke-CimMethod Start on a WQL bracket filter for another task is allowed" "allow" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"TaskName LIKE '[D]otfiles sync'\" | Invoke-CimMethod -MethodName Start")"
+assert_eq "Invoke-CimMethod Stop on a WQL [E]levated runs filter is allowed" "allow" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"TaskName LIKE '[E]levated runs'\" | Invoke-CimMethod -MethodName Stop")"
+assert_eq "Invoke-CimMethod Start on a WQL match-all filter is refused" "deny" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"TaskName LIKE '%'\" | Invoke-CimMethod -MethodName Start")"
+assert_eq "Invoke-CimMethod Start on a WQL match-all query is refused" "deny" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -Query \"SELECT * FROM MSFT_ScheduledTask WHERE TaskName LIKE '%%'\" | Invoke-CimMethod -MethodName Start")"
+assert_eq "Remove-CimInstance on a WQL match-all filter is refused" "deny" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"TaskName LIKE '%'\" | Remove-CimInstance")"
+assert_eq "Invoke-CimMethod Start by a match-all TaskName argument is refused" "deny" \
+    "$(decision PowerShell "Invoke-CimMethod -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName PS_ScheduledTask -MethodName StartByPath -Arguments @{TaskName='*'; TaskPath='\'}")"
+assert_eq "Get-CimInstance reading a WQL match-all filter is allowed" "allow" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"TaskName LIKE '%'\"")"
+assert_eq "an ordinary WQL LIKE query on another class is allowed" "allow" \
+    "$(decision PowerShell "Get-CimInstance -ClassName Win32_Service -Filter \"Name LIKE '%sql%'\" | Invoke-CimMethod -MethodName StartService")"
+assert_eq "a WQL match-all on processes with a task start for another task is allowed" "allow" \
+    "$(decision PowerShell "Get-CimInstance Win32_Process -Filter \"Name LIKE '%'\" | Select-Object Name; Start-ScheduledTask -TaskName 'dotfiles sync'")"
+assert_eq "Start-Process schtasks with an argument array glued to -ArgumentList is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList('/run','/tn','Elevated runs')")"
+assert_eq "Start-Process schtasks with a variable in its argument array is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList @('/s', \$env:COMPUTERNAME, '/run', '/tn', 'Elevated runs')")"
+assert_eq "Start-Process schtasks with a cast argument array is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList ([string[]]@('/run','/tn','Elevated runs'))")"
+assert_eq "schtasks handed an @() array on Elevated runs is refused" "deny" \
+    "$(decision PowerShell "& schtasks @('/run','/tn','Elevated runs')")"
+assert_eq "COM GetTask on another task in parentheses is still allowed" "allow" \
+    "$(decision PowerShell "\$s = New-Object -ComObject Schedule.Service; \$s.Connect(); (\$s.GetFolder('\').GetTask('dotfiles sync')).Run(\$null)")"
+assert_eq "a long array split by blank lines answers at once" "allow" \
+    "$(decision PowerShell "\$files = @(${nl}'a0.txt'${nl}${nl}'a1.txt'${nl}${nl}'a2.txt'${nl}${nl}'a3.txt'${nl}${nl}'a4.txt'${nl}${nl}'a5.txt'${nl}${nl}'a6.txt'${nl}${nl}'a7.txt'${nl}${nl}'a8.txt'${nl}${nl}'a9.txt'${nl}${nl}'b0.txt'${nl}${nl}'b1.txt'${nl}${nl}'b2.txt'${nl}${nl}'b3.txt'${nl}${nl}'b4.txt'${nl}${nl}'b5.txt'${nl}${nl}'b6.txt'${nl}${nl}'b7.txt'${nl}${nl}'b8.txt'${nl}${nl}'b9.txt'${nl}${nl}'c0.txt'${nl}${nl}'c1.txt'${nl}${nl}'c2.txt'${nl}${nl}'c3.txt'${nl}${nl}'c4.txt'${nl}${nl}'c5.txt'${nl}${nl}\$extra)")"
+assert_eq "Invoke-CimMethod StartByPath with a spaced match-all TaskName is refused" "deny" \
+    "$(decision PowerShell "Invoke-CimMethod -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName PS_ScheduledTask -MethodName StartByPath -Arguments @{ TaskName = '*'; TaskPath = '\' }")"
+assert_eq "Start-ScheduledTask on every task picked by Where-Object -like * is refused" "deny" \
+    "$(decision PowerShell "Get-ScheduledTask | Where-Object TaskName -like '*' | Start-ScheduledTask")"
+assert_eq "Invoke-CimMethod Start on a WQL TaskPath match-all is refused" "deny" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"TaskPath LIKE '\\\\%'\" | Invoke-CimMethod -MethodName Start")"
+assert_eq "Invoke-CimMethod Start on a WQL TaskPath folder filter is allowed" "allow" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"TaskPath LIKE '\\\\dotfiles\\\\%'\" | Invoke-CimMethod -MethodName Start")"
+assert_eq "Invoke-CimMethod Start on a WQL URI folder filter is allowed" "allow" \
+    "$(decision PowerShell "Get-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_ScheduledTask -Filter \"URI LIKE '\\\\dotfiles\\\\%'\" | Invoke-CimMethod -MethodName Start")"
+assert_eq "a regex with a bracket set in a call that starts another task is allowed" "allow" \
+    "$(decision PowerShell "Start-ScheduledTask -TaskName 'dotfiles sync'; \$n = 'Ab1' -replace '[^a-z]*', ''")"
+# Start-Process joins an argument array with spaces, so a quoted name may span its items.
+assert_eq "Start-Process schtasks with Elevated runs quoted across @() items is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList @('/run','/tn','\"Elevated','runs\"')")"
+assert_eq "Start-Process schtasks with Elevated runs quoted across spaced items is refused" "deny" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList '/run', '/tn', '\"Elevated', 'runs\"'")"
+assert_eq "Start-Process schtasks /query with Elevated runs quoted across items is allowed" "allow" \
+    "$(decision PowerShell "Start-Process schtasks -ArgumentList @('/query','/tn','\"Elevated','runs\"')")"
+# A path in the runner's root among an array's items.
+assert_eq "Set-Content with the runner's root in an @() path array is refused" "deny" \
+    "$(decision PowerShell "Set-Content -Path @('scratch.txt', 'C:\ProgramData\ElevatedRuns\probe.txt') -Value x")"
+assert_eq "Remove-Item with the runner's root in an @() array is refused" "deny" \
+    "$(decision PowerShell "Remove-Item @('a.txt','C:\ProgramData\ElevatedRuns\inbox\r.json')")"
+assert_eq "Set-Content with the runner's root in a comma list is refused" "deny" \
+    "$(decision PowerShell "Set-Content -Path 'scratch.txt','C:\ProgramData\ElevatedRuns\probe.txt' -Value x")"
+assert_eq "Get-Content with the runner's root in an @() array is allowed" "allow" \
+    "$(decision PowerShell "Get-Content @('a.txt','C:\ProgramData\ElevatedRuns\inbox\r.json')")"
+# PowerShell's -eq compares as text, with no wildcards.
+assert_eq "Start-ScheduledTask on tasks named a literal * by Where-Object -eq is allowed" "allow" \
+    "$(decision PowerShell "Get-ScheduledTask | Where-Object TaskName -eq '*' | Start-ScheduledTask")"
+assert_eq "Start-ScheduledTask on tasks named a literal * by a -ceq script block is allowed" "allow" \
+    "$(decision PowerShell "Get-ScheduledTask | Where-Object { \$_.TaskName -ceq '*' } | Start-ScheduledTask")"
+assert_eq "Start-ScheduledTask on Elevated runs picked by Where-Object -ieq is refused" "deny" \
+    "$(decision PowerShell "Get-ScheduledTask | Where-Object TaskName -ieq 'ELEVATED RUNS' | Start-ScheduledTask")"
+assert_eq "Start-ScheduledTask on every task picked by a -like script block is refused" "deny" \
+    "$(decision PowerShell "Get-ScheduledTask | Where-Object { \$_.TaskName -like '*' } | Start-ScheduledTask")"
+
 # A program launched by a method call (.NET's Process.Start, WScript.Shell's Run and Exec,
 # Shell.Application's ShellExecute) or by xargs, judged as the command it launches.
 assert_eq "Process.Start schtasks /run on Elevated runs is refused" "deny" \
