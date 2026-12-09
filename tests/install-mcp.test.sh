@@ -5,8 +5,7 @@
 # every server added by hand as they were, and only when one is missing or differs, under Claude
 # Code's lock. An extra Claude config folder is another account and gets none. A server named in
 # removedMcpServers is taken out of ~/.claude.json, every extra folder's .claude.json and each copy
-# claude-swap keeps. --check
-# reports a server missing or changed, or a removed one still there.
+# claude-swap keeps. --check reports a server missing or changed, or a removed one still there.
 #
 # Two overlays, listed by a fixture ai/secrets/machine.local.psd1, and RIG_ROOT pointing at an empty
 # directory so the real rig checkout stays out of it. HOME has a space in it.
@@ -290,8 +289,10 @@ for f in "$acct" "$xacct" "$sess"; do
     assert_eq "and keeps its account" "a@example.com" "$(jq -r .oauthAccount.emailAddress "$f")"
 done
 assert_eq "install says what it removed from an account copy" "y" "$(says "$out" "Removed MCP servers search from $acct")"
-assert_eq "and backs it up" "y" "$(if ls "$acct".backup.* > /dev/null 2>&1; then echo y; else echo n; fi)"
-assert_eq "a file that is not JSON in configs/ is left alone" "not an account" "$(cat "$swap/configs/notes.txt")"
+# An account copy is itself a backup, and one left in configs/ would outlive the account's removal.
+assert_eq "and leaves no backup of it in claude-swap's configs/" "n" "$(if ls "$acct".backup.* > /dev/null 2>&1; then echo y; else echo n; fi)"
+assert_eq "a session profile, a live Claude config, is backed up" "y" "$(if ls "$sess".backup.* > /dev/null 2>&1; then echo y; else echo n; fi)"
+assert_eq "a file in configs/ that is not an account copy is not looked at" "n" "$(says "$out" "notes.txt")"
 assert_eq "and no lock is left behind" "n" "$(exists "$acct.lock")"
 out="$(run --check)"; rc=$?
 assert_eq "--check is clean once the copies are clean" "0" "$rc"
@@ -299,6 +300,25 @@ assert_eq "--check is clean once the copies are clean" "0" "$rc"
 before="$(fingerprint "$acct")"
 run > /dev/null
 assert_eq "install leaves a clean account copy unwritten" "$before" "$(fingerprint "$acct")"
+
+# Nothing but a sync stopped mid-write leaves a lock beside an account copy, and nothing clears it,
+# so an account copy is never locked: claude-swap's own lock is a file lock sh cannot take.
+printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$acct"
+mkdir "$acct.lock"
+out="$(run)"
+assert_eq "a lock left beside an account copy does not stop the removal" "{}" "$(jq -c .mcpServers "$acct")"
+assert_eq "and is not reported as Claude Code writing" "n" "$(says "$out" "$acct is locked")"
+rmdir "$acct.lock"
+
+# claude-swap writes a copy through a link, so a linked one is a setup it supports: install leaves
+# it, saying where the server is, and --check fails.
+mv "$acct" "$work/acct-target.json"
+printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$work/acct-target.json"
+ln -s "$work/acct-target.json" "$acct"
+out="$(run)"; rc=$?
+assert_eq "install succeeds beside a linked account copy" "0" "$rc"
+assert_eq "and says to take the server out of the file it points to" "y" "$(says "$out" "$acct is a link - removed MCP servers not taken out; take them out of the file it points to")"
+rm "$acct" && mv "$work/acct-target.json" "$acct"
 
 # A broken account copy is claude-swap's to sort out: install warns and goes on, --check fails.
 printf '{ "oauthAccount": \n' > "$acct"
@@ -316,5 +336,24 @@ rm -rf "$xswap"
 printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$acct"
 run > /dev/null
 assert_eq "install covers the legacy root without an XDG one" "{}" "$(jq -c .mcpServers "$acct")"
+
+# The Linux root as claude-swap resolves it: ~/.local/share/claude-swap when XDG_DATA_HOME is unset,
+# empty or relative, and a leading ~ expanded.
+for xdg in unset '' 'relative/data'; do
+    dflt="$home/.local/share/claude-swap/configs/.claude-config-3-c.json"
+    mkdir -p "$(dirname "$dflt")"
+    printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$dflt"
+    if [ "$xdg" = unset ]; then
+        (unset XDG_DATA_HOME; run > /dev/null)
+    else
+        (XDG_DATA_HOME="$xdg"; export XDG_DATA_HOME; run > /dev/null)
+    fi
+    assert_eq "install covers ~/.local/share/claude-swap with XDG_DATA_HOME $xdg" "{}" "$(jq -c .mcpServers "$dflt")"
+done
+tilde="$home/tilde data/claude-swap/configs/.claude-config-4-d.json"
+mkdir -p "$(dirname "$tilde")"
+printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$tilde"
+(XDG_DATA_HOME='~/tilde data'; export XDG_DATA_HOME; run > /dev/null)
+assert_eq "install expands a ~ in XDG_DATA_HOME, as claude-swap does" "{}" "$(jq -c .mcpServers "$tilde")"
 
 assert_summary "install.sh MCP servers"
