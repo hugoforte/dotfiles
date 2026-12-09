@@ -517,9 +517,10 @@ EOF
 # ({"mcpServers": {"<name>": {...}}}). Each is set by name, so a server added by hand stays; the
 # first overlay to declare a name keeps it. A server no overlay declares any more is left in
 # place, since a hand-added one looks the same. An overlay retires one by naming it in the same
-# file's removedMcpServers (["<name>", ...]): the sync then takes it out of ~/.claude.json and out
-# of every extra Claude config folder's .claude.json, hand-added or not, on every sync. A name one
-# overlay declares is never removed for another.
+# file's removedMcpServers (["<name>", ...]): the sync then takes it out of ~/.claude.json, out
+# of every extra Claude config folder's .claude.json and out of each copy claude-swap keeps
+# (mcp_cswap_copies, mcp_cswap_sessions), hand-added or not, on every sync. A name one overlay declares is never removed
+# for another.
 # No server ships from this repo: which a machine has is the overlays' choice.
 #
 # The extra Claude config folders get none of the servers declared. A server signs in as someone,
@@ -597,6 +598,46 @@ $CLAUDE_DIRS
 EOF
 }
 
+# mcp_cswap_roots: print each of claude-swap's backup roots that exists: ~/.claude-swap-backup, as
+# on macOS and Windows, and $XDG_DATA_HOME/claude-swap, as on Linux, resolved as claude-swap does
+# (a leading ~ expanded; unset, empty or relative means ~/.local/share).
+mcp_cswap_roots() {
+    mcp_xdg="${XDG_DATA_HOME:-}"
+    case "$mcp_xdg" in
+        '~') mcp_xdg="$HOME" ;;
+        '~/'*) mcp_xdg="$HOME/${mcp_xdg#??}" ;;
+    esac
+    case "$mcp_xdg" in /*) ;; *) mcp_xdg="$HOME/.local/share" ;; esac
+    for mcp_swap in "$HOME/.claude-swap-backup" "$mcp_xdg/claude-swap"; do
+        [ -d "$mcp_swap" ] && printf '%s\n' "$mcp_swap"
+    done
+}
+
+# mcp_cswap_copies: print each account copy of .claude.json claude-swap keeps, under configs/ as a
+# dot file (.claude-config-<n>-<email>.json), which it restores over ~/.claude.json when that is
+# missing or unreadable. mcp_cswap_sessions: print each `cswap run` session profile's .claude.json,
+# a live Claude config under sessions/.
+mcp_cswap_copies() {
+    while IFS= read -r mcp_swap; do
+        [ -n "$mcp_swap" ] || continue
+        for mcp_copy in "$mcp_swap"/configs/*.json "$mcp_swap"/configs/.*.json; do
+            if [ -e "$mcp_copy" ] || [ -L "$mcp_copy" ]; then printf '%s\n' "$mcp_copy"; fi
+        done
+    done <<EOF
+$(mcp_cswap_roots)
+EOF
+}
+mcp_cswap_sessions() {
+    while IFS= read -r mcp_swap; do
+        [ -n "$mcp_swap" ] || continue
+        for mcp_copy in "$mcp_swap"/sessions/*/.claude.json; do
+            if [ -e "$mcp_copy" ] || [ -L "$mcp_copy" ]; then printf '%s\n' "$mcp_copy"; fi
+        done
+    done <<EOF
+$(mcp_cswap_roots)
+EOF
+}
+
 install_mcp() {
     command -v jq > /dev/null 2>&1 || return 0
     load_mcp_servers
@@ -608,24 +649,34 @@ install_mcp() {
     while IFS= read -r mcp_extra; do
         [ -z "$mcp_extra" ] || set_mcp_servers "$mcp_extra" '{}' "$MCP_REMOVED" || mcp_rc=1
     done <<EOF
-$(mcp_extra_files)
+$(mcp_extra_files; mcp_cswap_sessions)
+EOF
+    while IFS= read -r mcp_extra; do
+        [ -z "$mcp_extra" ] || set_mcp_servers "$mcp_extra" '{}' "$MCP_REMOVED" copy || mcp_rc=1
+    done <<EOF
+$(mcp_cswap_copies)
 EOF
     return "$mcp_rc"
 }
 
-# set_mcp_servers <file> <servers> <removed>: set <servers>, a JSON object, in <file>, a
+# set_mcp_servers <file> <servers> <removed> [copy]: set <servers>, a JSON object, in <file>, a
 # .claude.json, when it lacks or differs on any, and take out each name in <removed>, a JSON array,
 # that it holds. One with nothing to change is not written, so the sync seldom races Claude Code
 # for it, and one that does not exist is created only to set servers in. A write happens under
 # Claude Code's own lock on the file, a directory beside it, so neither side's read-modify-write
-# loses the other's; a lock held past ten tries is left to the next sync. A file that is not a
-# JSON object, or is a link, is someone's to look at, never replaced: an error when there are
-# servers to set, and only a warning when there are only names to remove, so a file the overlays
-# have nothing to add to never fails the sync (--check still reports it).
+# loses the other's; a lock held past ten tries is left to the next sync. A file that changed while
+# it was being edited is left to the next sync too, so a write it raced is never lost. A file that
+# is not a JSON object, or is a link, is someone's to look at, never replaced: an error when there
+# are servers to set, and only a warning when there are only names to remove, so a file the
+# overlays have nothing to add to never fails the sync (--check still reports it).
+#
+# With copy, <file> is one of claude-swap's account copies: no lock, since claude-swap's is a file
+# lock sh cannot take and nothing would clear one a stopped sync left, and no backup, since the
+# copy is itself a backup and one left beside it would outlive the account's removal.
 set_mcp_servers() {
     if [ -L "$1" ]; then
         if [ "$2" = '{}' ]; then
-            warning "$1 is a link - removed MCP servers not taken out; remove them where it points with claude mcp remove -s user <name>"
+            warning "$1 is a link - removed MCP servers not taken out; take them out of the file it points to"
             return 0
         fi
         error "$1 is a link - MCP servers not set; set them where it points with claude mcp add -s user"
@@ -647,30 +698,46 @@ set_mcp_servers() {
     set_drift="$(jq -r --argjson servers "$2" "$MCP_DRIFT_JQ" "$1" 2> /dev/null || echo invalid)"
     set_held="$(jq -r --argjson removed "$3" "$MCP_HELD_JQ" "$1" 2> /dev/null || echo invalid)"
     [ -n "$set_drift$set_held" ] || return 0
-    tries=0
-    until mkdir "$1.lock" 2> /dev/null; do
-        tries=$((tries + 1))
-        if [ "$tries" -ge 10 ]; then
-            # Not a failure: Claude Code is writing the file, and the next sync sets the servers.
-            warning "$1 is locked ($1.lock) - MCP servers left for the next sync"
-            return 0
-        fi
-        sleep 1
-    done
+    if [ "$4" != copy ]; then
+        tries=0
+        until mkdir "$1.lock" 2> /dev/null; do
+            tries=$((tries + 1))
+            if [ "$tries" -ge 10 ]; then
+                # Not a failure: Claude Code is writing the file, and the next sync sets the servers.
+                warning "$1 is locked ($1.lock) - MCP servers left for the next sync"
+                return 0
+            fi
+            sleep 1
+        done
+    fi
     # Staged beside it under a name of this run's own and moved over, so Claude Code never reads half
     # a file. The copy gives the staged file the original's mode, which the write into it keeps. jq
-    # on Windows writes CRLF, so the carriage returns go.
+    # on Windows writes CRLF, so the carriage returns go. The staged file is made from the snapshot
+    # whose checksum is taken, and moved over only while the file still matches it.
+    set_sum="$(cksum < "$1")"
+    set_moved=false
     staged="$(mktemp "$(dirname "$1")/.claude.json.XXXXXX")" &&
         cp -p "$1" "$staged" &&
-        cp -p "$1" "$1.backup.$(date +%Y%m%d_%H%M%S)" &&
-        jq --argjson servers "$2" --argjson removed "$3" \
-            '.mcpServers = ((.mcpServers // {}) + $servers | delpaths([$removed[] | [.]]))' "$1" | tr -d '\r' > "$staged" &&
+        [ "$(cksum < "$staged")" = "$set_sum" ] &&
+        { [ "$4" = copy ] || cp -p "$1" "$1.backup.$(date +%Y%m%d_%H%M%S)"; } &&
+        (umask 077; jq --argjson servers "$2" --argjson removed "$3" \
+            '.mcpServers = ((.mcpServers // {}) + $servers | delpaths([$removed[] | [.]]))' "$staged" | tr -d '\r' > "$staged.new") &&
+        cat "$staged.new" > "$staged" &&
         [ -s "$staged" ] &&
         [ -z "$(jq -r --argjson servers "$2" "$MCP_DRIFT_JQ" "$staged" 2> /dev/null || echo invalid)" ] &&
         [ -z "$(jq -r --argjson removed "$3" "$MCP_HELD_JQ" "$staged" 2> /dev/null || echo invalid)" ] &&
-        mv "$staged" "$1"
+        if [ "$(cksum < "$1")" = "$set_sum" ]; then
+            mv "$staged" "$1" && set_moved=true
+        fi
     set_rc=$?
-    rmdir "$1.lock"
+    rm -f "$staged.new"
+    [ "$4" = copy ] || rmdir "$1.lock"
+    if [ "$set_rc" -eq 0 ] && [ "$set_moved" = false ]; then
+        # Not a failure: something wrote the file meanwhile, and the next sync looks at it again.
+        rm -f "$staged"
+        warning "$1 changed while MCP servers were being set - left for the next sync"
+        return 0
+    fi
     if [ "$set_rc" -eq 0 ]; then
         [ -z "$set_drift" ] || success "Set MCP servers $(printf '%s' "$set_drift" | tr '\n' ',' | sed 's/,/, /g') in $1"
         [ -z "$set_held" ] || success "Removed MCP servers $(printf '%s' "$set_held" | tr '\n' ',' | sed 's/,/, /g') from $1"
@@ -709,7 +776,7 @@ check_mcp() {
         fi
     done <<EOF
 $MCP_FILE
-$(mcp_extra_files)
+$(mcp_extra_files; mcp_cswap_sessions; mcp_cswap_copies)
 EOF
 }
 
