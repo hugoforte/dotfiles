@@ -38,7 +38,8 @@ TAB="$(printf '\t')"
 # The Claude config folders, one per line: ~/.claude, then each extra folder the overlays name in
 # their ai/claude/config-dirs, or in this machine's machines/<KEY>.config-dirs. Each gets exactly what ~/.claude gets: CLAUDE.md, agents, rules, skills and
 # the managed settings, but not the overlays' MCP servers (see MCP_FILE). Nothing else in a folder
-# is touched, so its login (.credentials.json), .claude.json, history and projects stay Claude Code's. Set by resolve_claude_dirs; a path may
+# is touched, so its login (.credentials.json), history and projects stay Claude Code's, and so does
+# its .claude.json, but for taking out a server an overlay retires. Set by resolve_claude_dirs; a path may
 # hold spaces, so loop over it line by line, never with `for`.
 CLAUDE_DIRS="$CLAUDE_DIR"
 
@@ -515,25 +516,41 @@ EOF
 # An overlay declares servers in ai/claude/mcp.json, shaped like a project's .mcp.json
 # ({"mcpServers": {"<name>": {...}}}). Each is set by name, so a server added by hand stays; the
 # first overlay to declare a name keeps it. A server no overlay declares any more is left in
-# place, since a hand-added one looks the same: `claude mcp remove -s user <name>` takes it out.
+# place, since a hand-added one looks the same. An overlay retires one by naming it in the same
+# file's removedMcpServers (["<name>", ...]): the sync then takes it out of ~/.claude.json and out
+# of every extra Claude config folder's .claude.json, hand-added or not, on every sync. A name one
+# overlay declares is never removed for another.
 # No server ships from this repo: which a machine has is the overlays' choice.
 #
-# The extra Claude config folders get none. A server signs in as someone, and each extra folder is
-# another account, kept for other work; one it needs is added there by hand, under its own login.
+# The extra Claude config folders get none of the servers declared. A server signs in as someone,
+# and each extra folder is another account, kept for other work; one it needs is added there by
+# hand, under its own login.
 MCP_FILE="$HOME/.claude.json"
 
-# load_mcp_servers: set MCP_SERVERS to every overlay's servers as one JSON object. A name an
-# earlier overlay declared, or a file that is not an object of objects, is warned about and fails
-# --check. Sets globals rather than printing, so the warnings and CHECK_FAILED reach this shell.
+# load_mcp_servers: set MCP_SERVERS to every overlay's servers as one JSON object, and MCP_REMOVED
+# to the names they retire as one JSON array, less any name an overlay declares. A name an earlier
+# overlay declared, a name declared and retired, or a file whose mcpServers is not an object of
+# objects or whose removedMcpServers is not a list of names, is warned about and fails --check.
+# Sets globals rather than printing, so the warnings and CHECK_FAILED reach this shell.
 load_mcp_servers() {
     MCP_SERVERS='{}'
+    MCP_REMOVED='[]'
+    mcp_invalid=false
     while IFS= read -r mcp_file; do
         [ -n "$mcp_file" ] || continue
-        if ! mcp_these="$(jq -ce '.mcpServers | objects | select(all(.[]; type == "object"))' "$mcp_file" 2> /dev/null)"; then
+        if ! mcp_these="$(jq -ce 'if has("mcpServers") then .mcpServers else {} end | objects | select(all(.[]; type == "object"))' "$mcp_file" 2> /dev/null)"; then
             warning "$mcp_file: mcpServers is not an object of server objects - skipped"
             CHECK_FAILED=1
+            mcp_invalid=true
             continue
         fi
+        if ! mcp_gone="$(jq -ce 'if has("removedMcpServers") then .removedMcpServers else [] end | arrays | select(all(.[]; type == "string"))' "$mcp_file" 2> /dev/null)"; then
+            warning "$mcp_file: removedMcpServers is not a list of names - skipped"
+            CHECK_FAILED=1
+            mcp_invalid=true
+            continue
+        fi
+        MCP_REMOVED="$(jq -cn --argjson have "$MCP_REMOVED" --argjson these "$mcp_gone" '$have + $these | unique')"
         while IFS= read -r mcp_name; do
             [ -n "$mcp_name" ] || continue
             warning "$mcp_file: MCP server $mcp_name not set: an earlier overlay declares that name"
@@ -545,35 +562,91 @@ EOF
     done <<EOF
 $(overlay_sources ai/claude/mcp.json)
 EOF
+    while IFS= read -r mcp_name; do
+        [ -n "$mcp_name" ] || continue
+        warning "MCP server $mcp_name not removed: an overlay declares it"
+        [ "$MODE" = "install" ] || CHECK_FAILED=1
+    done <<EOF
+$(jq -rn --argjson have "$MCP_SERVERS" --argjson gone "$MCP_REMOVED" '$gone[] | select(in($have))')
+EOF
+    MCP_REMOVED="$(jq -cn --argjson have "$MCP_SERVERS" --argjson gone "$MCP_REMOVED" '[$gone[] | select(in($have) | not)]')"
+    # A skipped file's servers are unknown, so any name retired elsewhere may be one it declares.
+    if [ "$mcp_invalid" = "true" ] && [ "$MCP_REMOVED" != '[]' ]; then
+        warning "MCP servers not removed: an overlay's mcp.json is invalid"
+        MCP_REMOVED='[]'
+    fi
 }
 
 # MCP_DRIFT_JQ: the names of the servers in $servers that the file's user scope lacks or holds
-# differently.
+# differently. MCP_HELD_JQ: the names in $removed that it still holds; none when its mcpServers is
+# not an object, which is Claude Code's to sort out.
 MCP_DRIFT_JQ='(.mcpServers // {}) as $live | $servers | to_entries[] | select($live[.key] != .value) | .key'
+MCP_HELD_JQ='(.mcpServers // {}) as $live | if ($live | type) == "object" then $removed[] | select(. as $name | $live | has($name)) else empty end'
+
+# mcp_extra_files: print the .claude.json of each extra Claude config folder that has one. ~/.claude
+# is skipped: its account's file is ~/.claude.json, beside it.
+mcp_extra_files() {
+    while IFS= read -r claude_dir; do
+        [ -n "$claude_dir" ] || continue
+        same_path "$claude_dir" "$CLAUDE_DIR" && continue
+        if [ -e "$claude_dir/.claude.json" ] || [ -L "$claude_dir/.claude.json" ]; then
+            printf '%s\n' "$claude_dir/.claude.json"
+        fi
+    done <<EOF
+$CLAUDE_DIRS
+EOF
+}
 
 install_mcp() {
     command -v jq > /dev/null 2>&1 || return 0
     load_mcp_servers
-    [ "$MCP_SERVERS" = '{}' ] || set_mcp_servers "$MCP_FILE"
+    mcp_rc=0
+    if [ "$MCP_SERVERS" != '{}' ] || [ "$MCP_REMOVED" != '[]' ]; then
+        set_mcp_servers "$MCP_FILE" "$MCP_SERVERS" "$MCP_REMOVED" || mcp_rc=1
+    fi
+    [ "$MCP_REMOVED" != '[]' ] || return "$mcp_rc"
+    while IFS= read -r mcp_extra; do
+        [ -z "$mcp_extra" ] || set_mcp_servers "$mcp_extra" '{}' "$MCP_REMOVED" || mcp_rc=1
+    done <<EOF
+$(mcp_extra_files)
+EOF
+    return "$mcp_rc"
 }
 
-# set_mcp_servers <file>: set MCP_SERVERS in <file>, a .claude.json, when it lacks or differs on
-# any. One with nothing to change is not written, so the sync seldom races Claude Code for it. A
-# write happens under Claude Code's own lock on the file, a directory beside it, so neither side's
-# read-modify-write loses the other's; a lock held past ten tries is left to the next sync. A file
-# that is not a JSON object, or is a link, is someone's to look at, never replaced.
+# set_mcp_servers <file> <servers> <removed>: set <servers>, a JSON object, in <file>, a
+# .claude.json, when it lacks or differs on any, and take out each name in <removed>, a JSON array,
+# that it holds. One with nothing to change is not written, so the sync seldom races Claude Code
+# for it, and one that does not exist is created only to set servers in. A write happens under
+# Claude Code's own lock on the file, a directory beside it, so neither side's read-modify-write
+# loses the other's; a lock held past ten tries is left to the next sync. A file that is not a
+# JSON object, or is a link, is someone's to look at, never replaced: an error when there are
+# servers to set, and only a warning when there are only names to remove, so a file the overlays
+# have nothing to add to never fails the sync (--check still reports it).
 set_mcp_servers() {
     if [ -L "$1" ]; then
+        if [ "$2" = '{}' ]; then
+            warning "$1 is a link - removed MCP servers not taken out; remove them where it points with claude mcp remove -s user <name>"
+            return 0
+        fi
         error "$1 is a link - MCP servers not set; set them where it points with claude mcp add -s user"
         return 1
     fi
-    # Private, as Claude Code makes it: it holds the account's state.
-    [ -e "$1" ] || (umask 077; printf '{}\n' > "$1")
+    if [ ! -e "$1" ]; then
+        [ "$2" != '{}' ] || return 0
+        # Private, as Claude Code makes it: it holds the account's state.
+        (umask 077; printf '{}\n' > "$1")
+    fi
     if ! jq -e 'type == "object"' "$1" > /dev/null 2>&1; then
+        if [ "$2" = '{}' ]; then
+            warning "$1 is not a JSON object - removed MCP servers not taken out"
+            return 0
+        fi
         error "$1 is not a JSON object - MCP servers not set"
         return 1
     fi
-    [ -n "$(jq -r --argjson servers "$MCP_SERVERS" "$MCP_DRIFT_JQ" "$1" 2> /dev/null || echo invalid)" ] || return 0
+    set_drift="$(jq -r --argjson servers "$2" "$MCP_DRIFT_JQ" "$1" 2> /dev/null || echo invalid)"
+    set_held="$(jq -r --argjson removed "$3" "$MCP_HELD_JQ" "$1" 2> /dev/null || echo invalid)"
+    [ -n "$set_drift$set_held" ] || return 0
     tries=0
     until mkdir "$1.lock" 2> /dev/null; do
         tries=$((tries + 1))
@@ -590,14 +663,17 @@ set_mcp_servers() {
     staged="$(mktemp "$(dirname "$1")/.claude.json.XXXXXX")" &&
         cp -p "$1" "$staged" &&
         cp -p "$1" "$1.backup.$(date +%Y%m%d_%H%M%S)" &&
-        jq --argjson servers "$MCP_SERVERS" '.mcpServers = ((.mcpServers // {}) + $servers)' "$1" | tr -d '\r' > "$staged" &&
+        jq --argjson servers "$2" --argjson removed "$3" \
+            '.mcpServers = ((.mcpServers // {}) + $servers | delpaths([$removed[] | [.]]))' "$1" | tr -d '\r' > "$staged" &&
         [ -s "$staged" ] &&
-        [ -z "$(jq -r --argjson servers "$MCP_SERVERS" "$MCP_DRIFT_JQ" "$staged" 2> /dev/null || echo invalid)" ] &&
+        [ -z "$(jq -r --argjson servers "$2" "$MCP_DRIFT_JQ" "$staged" 2> /dev/null || echo invalid)" ] &&
+        [ -z "$(jq -r --argjson removed "$3" "$MCP_HELD_JQ" "$staged" 2> /dev/null || echo invalid)" ] &&
         mv "$staged" "$1"
     set_rc=$?
     rmdir "$1.lock"
     if [ "$set_rc" -eq 0 ]; then
-        success "Set MCP servers $(jq -rn --argjson s "$MCP_SERVERS" '$s | keys | join(", ")') in $1"
+        [ -z "$set_drift" ] || success "Set MCP servers $(printf '%s' "$set_drift" | tr '\n' ',' | sed 's/,/, /g') in $1"
+        [ -z "$set_held" ] || success "Removed MCP servers $(printf '%s' "$set_held" | tr '\n' ',' | sed 's/,/, /g') from $1"
     else
         rm -f "$staged"
         error "Could not set MCP servers in $1"
@@ -610,13 +686,31 @@ uninstall_mcp() {
 check_mcp() {
     command -v jq > /dev/null 2>&1 || { warning "jq not found - MCP servers not checked"; CHECK_FAILED=1; return 0; }
     load_mcp_servers
-    [ "$MCP_SERVERS" != '{}' ] || return 0
-    drift="$(jq -r --argjson servers "$MCP_SERVERS" "$MCP_DRIFT_JQ" "$MCP_FILE" 2> /dev/null)" ||
-        drift="$(jq -rn --argjson servers "$MCP_SERVERS" '$servers | keys[]')"
-    if [ -n "$drift" ]; then
-        warning "$MCP_FILE lacks or differs on MCP servers: $(printf '%s' "$drift" | tr '\n' ' ')"
-        CHECK_FAILED=1
+    if [ "$MCP_SERVERS" != '{}' ]; then
+        drift="$(jq -r --argjson servers "$MCP_SERVERS" "$MCP_DRIFT_JQ" "$MCP_FILE" 2> /dev/null)" ||
+            drift="$(jq -rn --argjson servers "$MCP_SERVERS" '$servers | keys[]')"
+        if [ -n "$drift" ]; then
+            warning "$MCP_FILE lacks or differs on MCP servers: $(printf '%s' "$drift" | tr '\n' ' ')"
+            CHECK_FAILED=1
+        fi
     fi
+    [ "$MCP_REMOVED" != '[]' ] || return 0
+    while IFS= read -r mcp_check; do
+        [ -n "$mcp_check" ] && [ -e "$mcp_check" ] || continue
+        if ! held="$(jq -r --argjson removed "$MCP_REMOVED" "$MCP_HELD_JQ" "$mcp_check" 2> /dev/null)" ||
+            ! jq -e 'type == "object"' "$mcp_check" > /dev/null 2>&1; then
+            warning "$mcp_check is not a JSON object - removed MCP servers not checked"
+            CHECK_FAILED=1
+            continue
+        fi
+        if [ -n "$held" ]; then
+            warning "$mcp_check holds removed MCP servers: $(printf '%s' "$held" | tr '\n' ' ')"
+            CHECK_FAILED=1
+        fi
+    done <<EOF
+$MCP_FILE
+$(mcp_extra_files)
+EOF
 }
 
 # Copy the managed keys from ~/.claude's live file back into the repo fragment. Only ~/.claude:
@@ -662,9 +756,10 @@ show_help() {
     echo "links each overlay's agents and rules (<overlay>/ai/rules/*.md) beside this repo's,"
     echo "links each overlay's Bruno collections (<overlay>/bruno/) into ~/bruno, and merges"
     echo "ai/claude/settings.json into ~/.claude/settings.json, and sets the MCP servers each"
-    echo "overlay declares in <overlay>/ai/claude/mcp.json in ~/.claude.json's user scope. Every"
-    echo "extra Claude config folder an overlay names in <overlay>/ai/claude/config-dirs gets the"
-    echo "same as ~/.claude, but for the MCP servers."
+    echo "overlay declares in <overlay>/ai/claude/mcp.json in ~/.claude.json's user scope, taking"
+    echo "out the ones it lists under removedMcpServers. Every extra Claude config folder an overlay"
+    echo "names in <overlay>/ai/claude/config-dirs gets the same as ~/.claude, but for the MCP"
+    echo "servers: it only loses the removed ones."
     echo ""
     echo "Modes:"
     echo "  (default)              Install"
