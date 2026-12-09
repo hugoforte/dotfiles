@@ -3,8 +3,9 @@
 # Fixture suite for the MCP servers in ai/install.sh: the servers the overlays declare in
 # ai/claude/mcp.json are set by name in ~/.claude.json's user scope, leaving the rest of the file and
 # every server added by hand as they were, and only when one is missing or differs, under Claude
-# Code's lock. An extra Claude config folder is another account and gets none. --check reports a
-# server missing or changed.
+# Code's lock. An extra Claude config folder is another account and gets none. A server named in
+# removedMcpServers is taken out of ~/.claude.json and every extra folder's .claude.json. --check
+# reports a server missing or changed, or a removed one still there.
 #
 # Two overlays, listed by a fixture ai/secrets/machine.local.psd1, and RIG_ROOT pointing at an empty
 # directory so the real rig checkout stays out of it. HOME has a space in it.
@@ -141,5 +142,63 @@ printf '{ "mcpServers": [] }\n' > "$second/ai/claude/mcp.json"
 out="$(run --check)"; rc=$?
 assert_eq "--check fails on an mcp.json that is not an object of servers" "1" "$rc"
 assert_eq "--check names it" "y" "$(says "$out" "second/ai/claude/mcp.json: mcpServers is not an object")"
+
+# An overlay retires a server by naming it in removedMcpServers: the sync takes it out of
+# ~/.claude.json and out of every extra Claude config folder, each another account, keeping the
+# rest of each file. The first overlay retires "search" and declares nothing else.
+printf '{ "mcpServers": {}, "removedMcpServers": ["search"] }\n' > "$first/ai/claude/mcp.json"
+printf '{ "mcpServers": { "docs": { "type": "http", "url": "https://docs.example.com" } } }\n' > "$second/ai/claude/mcp.json"
+printf '{ "userID": "kept", "mcpServers": { "search": %s, "mine": { "type": "stdio", "command": "mine" } } }\n' "$SEARCH" > "$file"
+printf '{ "userID": "other account", "mcpServers": { "search": %s, "theirs": { "type": "stdio", "command": "theirs" } } }\n' "$SEARCH" > "$extra/.claude.json"
+rm -f "$home"/.claude.json.backup.* "$extra"/.claude.json.backup.*
+
+out="$(run --check)"; rc=$?
+assert_eq "--check fails while a removed server is still there" "1" "$rc"
+assert_eq "--check names the file and the removed server" "y" "$(says "$out" "$file holds removed MCP servers: search")"
+assert_eq "--check names an extra folder that still holds one" "y" "$(says "$out" "$extra/.claude.json holds removed MCP servers: search")"
+
+out="$(run)"; rc=$?
+assert_eq "install with a removed server succeeds" "0" "$rc"
+assert_eq "~/.claude.json loses the removed server" "null" "$(server search)"
+assert_eq "and keeps the server added by hand" '{"type":"stdio","command":"mine"}' "$(server mine)"
+assert_eq "and still gets the servers declared" '{"type":"http","url":"https://docs.example.com"}' "$(server docs)"
+assert_eq "and the rest of the file" "kept" "$(jq -r .userID "$file")"
+assert_eq "an extra folder loses the removed server too" '{"theirs":{"type":"stdio","command":"theirs"}}' "$(jq -c .mcpServers "$extra/.claude.json")"
+assert_eq "and keeps the rest of its file" "other account" "$(jq -r .userID "$extra/.claude.json")"
+assert_eq "and gets no declared server" "null" "$(jq -c '.mcpServers.docs' "$extra/.claude.json")"
+assert_eq "install says what it removed" "y" "$(says "$out" "Removed MCP servers search from $file")"
+assert_eq "install backs up each file it changed" "y" "$(if ls "$extra"/.claude.json.backup.* > /dev/null 2>&1; then echo y; else echo n; fi)"
+out="$(run --check)"; rc=$?
+assert_eq "--check is clean once the removed server is gone" "0" "$rc"
+
+before="$(fingerprint "$extra/.claude.json")"
+out="$(run)"
+assert_eq "install leaves a folder with nothing to remove unwritten" "$before" "$(fingerprint "$extra/.claude.json")"
+assert_eq "and does not say it removed anything" "n" "$(says "$out" "Removed MCP servers")"
+
+# Removal alone, with no overlay declaring any server, still runs.
+printf '{ "removedMcpServers": ["search"] }\n' > "$second/ai/claude/mcp.json"
+jq -c --argjson s "$SEARCH" '.mcpServers.search = $s' "$file" > "$work/changed" && cat "$work/changed" > "$file"
+run > /dev/null
+assert_eq "install removes a server when no overlay declares any" "null" "$(server search)"
+
+# A folder with no .claude.json yet is not given one just to remove nothing from it.
+rm "$extra/.claude.json"
+run > /dev/null
+assert_eq "install creates no .claude.json in an extra folder" "n" "$(exists "$extra/.claude.json")"
+
+# A name one overlay declares and another removes: the declared server wins, and --check fails.
+printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$second/ai/claude/mcp.json"
+out="$(run)"
+assert_eq "a server one overlay declares is not removed by another" "$SEARCH" "$(server search)"
+assert_eq "install warns about the clash" "y" "$(says "$out" "MCP server search not removed: an overlay declares it")"
+out="$(run --check)"; rc=$?
+assert_eq "--check fails while one overlay declares a server another removes" "1" "$rc"
+
+printf '{ "removedMcpServers": "search" }\n' > "$first/ai/claude/mcp.json"
+printf '{}\n' > "$second/ai/claude/mcp.json"
+out="$(run --check)"; rc=$?
+assert_eq "--check fails on a removedMcpServers that is not a list of names" "1" "$rc"
+assert_eq "--check names the file" "y" "$(says "$out" "first/ai/claude/mcp.json: removedMcpServers is not a list of names")"
 
 assert_summary "install.sh MCP servers"
