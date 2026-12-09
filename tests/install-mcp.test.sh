@@ -4,7 +4,8 @@
 # ai/claude/mcp.json are set by name in ~/.claude.json's user scope, leaving the rest of the file and
 # every server added by hand as they were, and only when one is missing or differs, under Claude
 # Code's lock. An extra Claude config folder is another account and gets none. A server named in
-# removedMcpServers is taken out of ~/.claude.json and every extra folder's .claude.json. --check
+# removedMcpServers is taken out of ~/.claude.json, every extra folder's .claude.json and each copy
+# claude-swap keeps. --check
 # reports a server missing or changed, or a removed one still there.
 #
 # Two overlays, listed by a fixture ai/secrets/machine.local.psd1, and RIG_ROOT pointing at an empty
@@ -49,6 +50,8 @@ printf "@{\n    Overlays = @(\n        '%s'\n        '%s'\n    )\n}\n" "$(win "$
 
 HOME="$home"; export HOME
 RIG_ROOT="$work/no-rig"; export RIG_ROOT
+# claude-swap's backup root on Linux; the fixture's, so a real one is never read or written.
+XDG_DATA_HOME="$work/xdg"; export XDG_DATA_HOME
 
 run()     { (cd "$cwd" && sh "$repo/ai/install.sh" --mcp-only "$@" 2>&1); }
 says()    { case "$1" in *"$2"*) echo y ;; *) echo n ;; esac; }
@@ -257,5 +260,61 @@ out="$(run)"; rc=$?
 assert_eq "install with only removals succeeds beside a linked ~/.claude.json" "0" "$rc"
 assert_eq "and does not write through it" "$SEARCH" "$(jq -c .mcpServers.search "$work/linked.json")"
 rm "$file" && printf '{}\n' > "$file"
+
+# claude-swap keeps a copy of each account's .claude.json, restored over ~/.claude.json when that is
+# missing or unreadable, and a .claude.json per `cswap run` session profile. A removed server goes
+# from each, under both backup roots: ~/.claude-swap-backup (macOS, Windows) and
+# $XDG_DATA_HOME/claude-swap (Linux).
+swap="$home/.claude-swap-backup"
+xswap="$XDG_DATA_HOME/claude-swap"
+# Named .claude-config-<n>-<email>.json by claude-swap; the email is left out here.
+acct="$swap/configs/.claude-config-2-a.json"
+xacct="$xswap/configs/.claude-config-1-b.json"
+sess="$swap/sessions/2-a/.claude.json"
+mkdir -p "$swap/configs" "$xswap/configs" "$swap/sessions/2-a"
+for f in "$acct" "$xacct" "$sess"; do
+    printf '{ "oauthAccount": { "emailAddress": "a@example.com" }, "mcpServers": { "search": %s, "mine": { "type": "stdio", "command": "mine" } } }\n' "$SEARCH" > "$f"
+done
+printf 'not an account\n' > "$swap/configs/notes.txt"
+
+out="$(run --check)"; rc=$?
+assert_eq "--check fails while a claude-swap account copy holds a removed server" "1" "$rc"
+assert_eq "--check names the account copy" "y" "$(says "$out" "$acct holds removed MCP servers: search")"
+assert_eq "--check names one under the XDG root" "y" "$(says "$out" "$xacct holds removed MCP servers: search")"
+assert_eq "--check names a session profile" "y" "$(says "$out" "$sess holds removed MCP servers: search")"
+
+out="$(run)"; rc=$?
+assert_eq "install with claude-swap copies succeeds" "0" "$rc"
+for f in "$acct" "$xacct" "$sess"; do
+    assert_eq "$(basename "$(dirname "$f")")/$(basename "$f") loses the removed server" '{"mine":{"type":"stdio","command":"mine"}}' "$(jq -c .mcpServers "$f")"
+    assert_eq "and keeps its account" "a@example.com" "$(jq -r .oauthAccount.emailAddress "$f")"
+done
+assert_eq "install says what it removed from an account copy" "y" "$(says "$out" "Removed MCP servers search from $acct")"
+assert_eq "and backs it up" "y" "$(if ls "$acct".backup.* > /dev/null 2>&1; then echo y; else echo n; fi)"
+assert_eq "a file that is not JSON in configs/ is left alone" "not an account" "$(cat "$swap/configs/notes.txt")"
+assert_eq "and no lock is left behind" "n" "$(exists "$acct.lock")"
+out="$(run --check)"; rc=$?
+assert_eq "--check is clean once the copies are clean" "0" "$rc"
+
+before="$(fingerprint "$acct")"
+run > /dev/null
+assert_eq "install leaves a clean account copy unwritten" "$before" "$(fingerprint "$acct")"
+
+# A broken account copy is claude-swap's to sort out: install warns and goes on, --check fails.
+printf '{ "oauthAccount": \n' > "$acct"
+before="$(cksum < "$acct")"
+out="$(run)"; rc=$?
+assert_eq "install succeeds beside a broken account copy" "0" "$rc"
+assert_eq "and leaves it as it was" "$before" "$(cksum < "$acct")"
+assert_eq "and warns" "y" "$(says "$out" "$acct is not a JSON object - removed MCP servers not taken out")"
+out="$(run --check)"; rc=$?
+assert_eq "--check fails on a broken account copy" "1" "$rc"
+rm -f "$acct"
+
+# The legacy root alone, as on a Mac or Windows, with no XDG root: still covered.
+rm -rf "$xswap"
+printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$acct"
+run > /dev/null
+assert_eq "install covers the legacy root without an XDG one" "{}" "$(jq -c .mcpServers "$acct")"
 
 assert_summary "install.sh MCP servers"

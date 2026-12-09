@@ -517,9 +517,10 @@ EOF
 # ({"mcpServers": {"<name>": {...}}}). Each is set by name, so a server added by hand stays; the
 # first overlay to declare a name keeps it. A server no overlay declares any more is left in
 # place, since a hand-added one looks the same. An overlay retires one by naming it in the same
-# file's removedMcpServers (["<name>", ...]): the sync then takes it out of ~/.claude.json and out
-# of every extra Claude config folder's .claude.json, hand-added or not, on every sync. A name one
-# overlay declares is never removed for another.
+# file's removedMcpServers (["<name>", ...]): the sync then takes it out of ~/.claude.json, out
+# of every extra Claude config folder's .claude.json and out of each copy claude-swap keeps
+# (mcp_cswap_files), hand-added or not, on every sync. A name one overlay declares is never removed
+# for another.
 # No server ships from this repo: which a machine has is the overlays' choice.
 #
 # The extra Claude config folders get none of the servers declared. A server signs in as someone,
@@ -597,6 +598,27 @@ $CLAUDE_DIRS
 EOF
 }
 
+# mcp_cswap_files: print each .claude.json copy claude-swap keeps, one per account under configs/
+# (restored over ~/.claude.json when that is missing or unreadable) and one per `cswap run` session
+# profile under sessions/, in either of its backup roots: ~/.claude-swap-backup on macOS and
+# Windows, $XDG_DATA_HOME/claude-swap (by default ~/.local/share/claude-swap) on Linux. An account
+# copy is locked by claude-swap with a file lock sh cannot take, so its write relies on the atomic
+# replace alone; claude-swap writes one only when it adds or switches an account, from the live
+# ~/.claude.json, which the sync has already cleaned.
+mcp_cswap_files() {
+    mcp_xdg="${XDG_DATA_HOME:-}"
+    case "$mcp_xdg" in /*) ;; *) mcp_xdg="$HOME/.local/share" ;; esac
+    for mcp_swap in "$HOME/.claude-swap-backup" "$mcp_xdg/claude-swap"; do
+        [ -d "$mcp_swap" ] || continue
+        # Account copies are dot files (.claude-config-<n>-<email>.json).
+        for mcp_copy in "$mcp_swap"/configs/*.json "$mcp_swap"/configs/.*.json "$mcp_swap"/sessions/*/.claude.json; do
+            if [ -e "$mcp_copy" ] || [ -L "$mcp_copy" ]; then
+                printf '%s\n' "$mcp_copy"
+            fi
+        done
+    done
+}
+
 install_mcp() {
     command -v jq > /dev/null 2>&1 || return 0
     load_mcp_servers
@@ -608,7 +630,7 @@ install_mcp() {
     while IFS= read -r mcp_extra; do
         [ -z "$mcp_extra" ] || set_mcp_servers "$mcp_extra" '{}' "$MCP_REMOVED" || mcp_rc=1
     done <<EOF
-$(mcp_extra_files)
+$(mcp_extra_files; mcp_cswap_files)
 EOF
     return "$mcp_rc"
 }
@@ -709,7 +731,7 @@ check_mcp() {
         fi
     done <<EOF
 $MCP_FILE
-$(mcp_extra_files)
+$(mcp_extra_files; mcp_cswap_files)
 EOF
 }
 
