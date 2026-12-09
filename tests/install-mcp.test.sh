@@ -189,8 +189,10 @@ assert_eq "install creates no .claude.json in an extra folder" "n" "$(exists "$e
 
 # A name one overlay declares and another removes: the declared server wins, and --check fails.
 printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$second/ai/claude/mcp.json"
+printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$extra/.claude.json"
 out="$(run)"
 assert_eq "a server one overlay declares is not removed by another" "$SEARCH" "$(server search)"
+assert_eq "nor from an extra folder" "$SEARCH" "$(jq -c .mcpServers.search "$extra/.claude.json")"
 assert_eq "install warns about the clash" "y" "$(says "$out" "MCP server search not removed: an overlay declares it")"
 out="$(run --check)"; rc=$?
 assert_eq "--check fails while one overlay declares a server another removes" "1" "$rc"
@@ -200,5 +202,60 @@ printf '{}\n' > "$second/ai/claude/mcp.json"
 out="$(run --check)"; rc=$?
 assert_eq "--check fails on a removedMcpServers that is not a list of names" "1" "$rc"
 assert_eq "--check names the file" "y" "$(says "$out" "first/ai/claude/mcp.json: removedMcpServers is not a list of names")"
+
+for typo in '{ "removedMcpServers": null }' '{ "removedMcpServers": false }' '{ "mcpServers": null }'; do
+    printf '%s\n' "$typo" > "$first/ai/claude/mcp.json"
+    out="$(run --check)"; rc=$?
+    assert_eq "--check fails on $typo" "1" "$rc"
+done
+
+# An overlay whose mcp.json is skipped as invalid may declare a name another overlay retires, so
+# while one is invalid nothing is removed anywhere.
+printf '{ "mcpServers": { "search": %s }, "removedMcpServers": "oops" }\n' "$SEARCH" > "$first/ai/claude/mcp.json"
+printf '{ "removedMcpServers": ["search"] }\n' > "$second/ai/claude/mcp.json"
+printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$extra/.claude.json"
+out="$(run)"
+assert_eq "no server is removed while an overlay's mcp.json is invalid" "$SEARCH" "$(server search)"
+assert_eq "nor from an extra folder" "$SEARCH" "$(jq -c .mcpServers.search "$extra/.claude.json")"
+assert_eq "install says why" "y" "$(says "$out" "MCP servers not removed: an overlay's mcp.json is invalid")"
+
+# Removal alone, the retired server gone: --check is clean, an mcp.json without mcpServers included.
+printf '{ "removedMcpServers": ["search"] }\n' > "$first/ai/claude/mcp.json"
+printf '{}\n' > "$second/ai/claude/mcp.json"
+run > /dev/null
+out="$(run --check)"; rc=$?
+assert_eq "--check is clean on removal alone once the server is gone" "0" "$rc"
+assert_eq "install named the extra folder it removed from" "y" "$(printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$extra/.claude.json"; says "$(run)" "Removed MCP servers search from $extra/.claude.json")"
+
+# An extra folder's .claude.json that cannot be edited fails neither install nor the sync behind it
+# when only removing: install warns and --check fails, so it is seen.
+for broken in 'not json' '[]' '{ "mcpServers": [] }'; do
+    printf '%s\n' "$broken" > "$extra/.claude.json"
+    before="$(cksum < "$extra/.claude.json")"
+    out="$(run)"; rc=$?
+    assert_eq "install succeeds beside an extra .claude.json of '$broken'" "0" "$rc"
+    assert_eq "and leaves it as it was" "$before" "$(cksum < "$extra/.claude.json")"
+done
+printf 'not json\n' > "$extra/.claude.json"
+out="$(run)"
+assert_eq "install warns about an extra .claude.json it cannot read" "y" "$(says "$out" "$extra/.claude.json is not a JSON object - removed MCP servers not taken out")"
+out="$(run --check)"; rc=$?
+assert_eq "--check fails on it" "1" "$rc"
+printf '{ "mcpServers": { "search": %s } }\n' "$SEARCH" > "$work/linked.json"
+rm "$extra/.claude.json" && ln -s "$work/linked.json" "$extra/.claude.json"
+out="$(run)"; rc=$?
+assert_eq "install succeeds beside a linked extra .claude.json" "0" "$rc"
+assert_eq "and does not write through it" "$SEARCH" "$(jq -c .mcpServers.search "$work/linked.json")"
+assert_eq "and says so" "y" "$(says "$out" "$extra/.claude.json is a link - removed MCP servers not taken out")"
+out="$(run --check)"; rc=$?
+assert_eq "--check fails while the file it points to holds a removed server" "1" "$rc"
+rm "$extra/.claude.json"
+
+# A linked ~/.claude.json, with only removals to make, fails neither.
+rm "$file" && ln -s "$work/linked.json" "$file"
+out="$(run)"; rc=$?
+assert_eq "install with only removals succeeds beside a linked ~/.claude.json" "0" "$rc"
+assert_eq "and does not write through it" "$SEARCH" "$(jq -c .mcpServers.search "$work/linked.json")"
+rm "$file" && printf '{}\n' > "$file"
 
 assert_summary "install.sh MCP servers"

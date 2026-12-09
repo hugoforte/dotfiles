@@ -535,16 +535,19 @@ MCP_FILE="$HOME/.claude.json"
 load_mcp_servers() {
     MCP_SERVERS='{}'
     MCP_REMOVED='[]'
+    mcp_invalid=false
     while IFS= read -r mcp_file; do
         [ -n "$mcp_file" ] || continue
-        if ! mcp_these="$(jq -ce '.mcpServers // {} | objects | select(all(.[]; type == "object"))' "$mcp_file" 2> /dev/null)"; then
+        if ! mcp_these="$(jq -ce 'if has("mcpServers") then .mcpServers else {} end | objects | select(all(.[]; type == "object"))' "$mcp_file" 2> /dev/null)"; then
             warning "$mcp_file: mcpServers is not an object of server objects - skipped"
             CHECK_FAILED=1
+            mcp_invalid=true
             continue
         fi
-        if ! mcp_gone="$(jq -ce '.removedMcpServers // [] | arrays | select(all(.[]; type == "string"))' "$mcp_file" 2> /dev/null)"; then
+        if ! mcp_gone="$(jq -ce 'if has("removedMcpServers") then .removedMcpServers else [] end | arrays | select(all(.[]; type == "string"))' "$mcp_file" 2> /dev/null)"; then
             warning "$mcp_file: removedMcpServers is not a list of names - skipped"
             CHECK_FAILED=1
+            mcp_invalid=true
             continue
         fi
         MCP_REMOVED="$(jq -cn --argjson have "$MCP_REMOVED" --argjson these "$mcp_gone" '$have + $these | unique')"
@@ -567,12 +570,18 @@ EOF
 $(jq -rn --argjson have "$MCP_SERVERS" --argjson gone "$MCP_REMOVED" '$gone[] | select(in($have))')
 EOF
     MCP_REMOVED="$(jq -cn --argjson have "$MCP_SERVERS" --argjson gone "$MCP_REMOVED" '[$gone[] | select(in($have) | not)]')"
+    # A skipped file's servers are unknown, so any name retired elsewhere may be one it declares.
+    if [ "$mcp_invalid" = "true" ] && [ "$MCP_REMOVED" != '[]' ]; then
+        warning "MCP servers not removed: an overlay's mcp.json is invalid"
+        MCP_REMOVED='[]'
+    fi
 }
 
 # MCP_DRIFT_JQ: the names of the servers in $servers that the file's user scope lacks or holds
-# differently. MCP_HELD_JQ: the names in $removed that it still holds.
+# differently. MCP_HELD_JQ: the names in $removed that it still holds; none when its mcpServers is
+# not an object, which is Claude Code's to sort out.
 MCP_DRIFT_JQ='(.mcpServers // {}) as $live | $servers | to_entries[] | select($live[.key] != .value) | .key'
-MCP_HELD_JQ='(.mcpServers // {}) as $live | $removed[] | select(. as $name | $live | has($name))'
+MCP_HELD_JQ='(.mcpServers // {}) as $live | if ($live | type) == "object" then $removed[] | select(. as $name | $live | has($name)) else empty end'
 
 # mcp_extra_files: print the .claude.json of each extra Claude config folder that has one. ~/.claude
 # is skipped: its account's file is ~/.claude.json, beside it.
@@ -610,9 +619,15 @@ EOF
 # for it, and one that does not exist is created only to set servers in. A write happens under
 # Claude Code's own lock on the file, a directory beside it, so neither side's read-modify-write
 # loses the other's; a lock held past ten tries is left to the next sync. A file that is not a
-# JSON object, or is a link, is someone's to look at, never replaced.
+# JSON object, or is a link, is someone's to look at, never replaced: an error when there are
+# servers to set, and only a warning when there are only names to remove, so a file the overlays
+# have nothing to add to never fails the sync (--check still reports it).
 set_mcp_servers() {
     if [ -L "$1" ]; then
+        if [ "$2" = '{}' ]; then
+            warning "$1 is a link - removed MCP servers not taken out; remove them where it points with claude mcp remove -s user <name>"
+            return 0
+        fi
         error "$1 is a link - MCP servers not set; set them where it points with claude mcp add -s user"
         return 1
     fi
@@ -622,6 +637,10 @@ set_mcp_servers() {
         (umask 077; printf '{}\n' > "$1")
     fi
     if ! jq -e 'type == "object"' "$1" > /dev/null 2>&1; then
+        if [ "$2" = '{}' ]; then
+            warning "$1 is not a JSON object - removed MCP servers not taken out"
+            return 0
+        fi
         error "$1 is not a JSON object - MCP servers not set"
         return 1
     fi
@@ -678,7 +697,12 @@ check_mcp() {
     [ "$MCP_REMOVED" != '[]' ] || return 0
     while IFS= read -r mcp_check; do
         [ -n "$mcp_check" ] && [ -e "$mcp_check" ] || continue
-        held="$(jq -r --argjson removed "$MCP_REMOVED" "$MCP_HELD_JQ" "$mcp_check" 2> /dev/null)" || continue
+        if ! held="$(jq -r --argjson removed "$MCP_REMOVED" "$MCP_HELD_JQ" "$mcp_check" 2> /dev/null)" ||
+            ! jq -e 'type == "object"' "$mcp_check" > /dev/null 2>&1; then
+            warning "$mcp_check is not a JSON object - removed MCP servers not checked"
+            CHECK_FAILED=1
+            continue
+        fi
         if [ -n "$held" ]; then
             warning "$mcp_check holds removed MCP servers: $(printf '%s' "$held" | tr '\n' ' ')"
             CHECK_FAILED=1
