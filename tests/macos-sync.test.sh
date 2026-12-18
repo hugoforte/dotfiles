@@ -32,8 +32,9 @@ export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 
 # The dotfiles seed: what sync.sh needs of this repo, committed and pushed to a bare origin.
 seed="$work/seed"
-mkdir -p "$seed/ai/helpers" "$seed/ai/claude" "$seed/ai/secrets" "$seed/ai/agents" "$seed/ai/skills/own" "$seed/macos"
+mkdir -p "$seed/ai/helpers" "$seed/ai/claude" "$seed/ai/secrets" "$seed/ai/agents" "$seed/ai/skills/own" "$seed/macos" "$seed/powershell"
 cp "$REPO_ROOT"/macos/* "$seed/macos/"
+cp "$REPO_ROOT/powershell/tools.psd1" "$seed/powershell/"
 cp "$REPO_ROOT/ai/install.sh" "$seed/ai/install.sh"
 cp "$REPO_ROOT"/ai/helpers/*.sh "$seed/ai/helpers/"
 printf 'exit 0\n' > "$seed/ai/secrets/check-encrypted.sh"
@@ -64,6 +65,12 @@ printf '#!/bin/sh\necho macbook\n' > "$stubs/scutil"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "$brew_log" > "$stubs/brew"
 printf '#!/bin/sh\necho "sops $*" >> "%s"\n' "$work/sops.log" > "$stubs/sops"
 chmod +x "$stubs/uname" "$stubs/scutil" "$stubs/brew" "$stubs/sops"
+# The sign-in check's cswap and claude, in ~/.local/bin where it looks first, so this machine's own
+# are never run: one account-less cswap, and a ~/.claude login with no end date.
+mkdir -p "$home/.local/bin"
+printf '#!/bin/sh\ncase "$*" in --version) echo "cswap 99.0.0" ;; *) echo "{\\"accounts\\":[]}" ;; esac\n' > "$home/.local/bin/cswap"
+printf '#!/bin/sh\necho "{\\"loggedIn\\":true,\\"email\\":\\"me@example.com\\"}"\n' > "$home/.local/bin/claude"
+chmod +x "$home/.local/bin/cswap" "$home/.local/bin/claude"
 
 HOME="$home"; export HOME
 RIG_ROOT="$work/no-rig"; export RIG_ROOT
@@ -86,6 +93,8 @@ assert_eq "it applies the Brewfile the first time" "1" "$(grep -c '^bundle --no-
 assert_eq "it skips the secrets with no SearchRoots" "y" "$(says "$(cat "$log")" "deploy-secrets.sh skipped")"
 assert_eq "it logs setup's warnings" "y" "$(says "$(cat "$log")" "[!!] $home/.zshrc was not a symlink")"
 assert_eq "without their colour codes" "n" "$(says "$(cat "$log")" "$(printf '\033')")"
+assert_eq "it runs the sign-in check" "y" "$(says "$(cat "$log")" "check-sign-ins.sh ok")"
+assert_eq "and logs what it found" "y" "$(says "$(cat "$log")" "  sign-in me@example.com: no end date")"
 
 # --- what the pulls bring --------------------------------------------------------------------
 
