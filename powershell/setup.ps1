@@ -5,7 +5,9 @@
 param(
     [string]$RepoUrl = "https://github.com/hugoforte/dotfiles.git",
     [switch]$Force,
-    [switch]$Check
+    [switch]$Check,
+    # Take the stale entries off the user PATH; without it, setup only lists them.
+    [switch]$PruneUserPath
 )
 
 $ErrorActionPreference = "Stop"
@@ -115,12 +117,23 @@ if ($Check) {
         Write-Host "[!!] ~/.ssh/authorized_keys: no overlay ships ssh/authorized_keys any more; setup.ps1 removes the copy" -ForegroundColor Yellow
     }
 
-    $binPath = Join-Path $repoPath "bin"
-    if ((Add-UserPathEntry -Directory $binPath -Check) -eq 'AlreadyPresent') {
-        Write-Host "[OK] $binPath on the user PATH" -ForegroundColor Green
+    $pathEntries = Get-ManagedUserPathEntries -RepoPath $repoPath -UserProfile $env:USERPROFILE
+    foreach ($dir in $pathEntries) {
+        if ((Add-UserPathEntry -Directory $dir -Check) -eq 'AlreadyPresent') {
+            Write-Host "[OK] $dir on the user PATH" -ForegroundColor Green
+        } else {
+            $wrong++
+            Write-Host "[!!] $dir is not on the user PATH" -ForegroundColor Yellow
+        }
+    }
+
+    $prune = Invoke-UserPathPrune -Keep (Get-UserPathKeep -RepoPath $repoPath -UserProfile $env:USERPROFILE)
+    if ($prune.Removed.Count -eq 0) {
+        Write-Host "[OK] user PATH has no stale entries" -ForegroundColor Green
     } else {
         $wrong++
-        Write-Host "[!!] $binPath is not on the user PATH" -ForegroundColor Yellow
+        Write-Host "[!!] user PATH has $($prune.Removed.Count) stale entries; setup.ps1 -PruneUserPath removes them:" -ForegroundColor Yellow
+        foreach ($item in $prune.Removed) { Write-Host "     $($item.Reason): $($item.Entry)" -ForegroundColor DarkGray }
     }
 
     Write-Host ""
@@ -128,7 +141,7 @@ if ($Check) {
         Write-Host "$wrong item(s) would change. Run setup.ps1 to apply." -ForegroundColor Yellow
         exit 1
     }
-    Write-Host "Every managed file is in place, and bin/ is on the user PATH." -ForegroundColor Green
+    Write-Host "Every managed file is in place, and the user PATH is in order." -ForegroundColor Green
     exit 0
 }
 
@@ -148,7 +161,14 @@ if (-not $isAdmin) {
     
     # Relaunch script as Administrator
     $scriptPath = $PSCommandPath
-    $args = $PSBoundParameters.GetEnumerator() | ForEach-Object { "-$($_.Key)", "$($_.Value)" }
+    # A switch goes over bare: "-Name True" would hand "True" to the first positional parameter.
+    $args = $PSBoundParameters.GetEnumerator() | ForEach-Object {
+        if ($_.Value -is [switch]) {
+            if ($_.Value.IsPresent) { "-$($_.Key)" }
+        } else {
+            "-$($_.Key)", "'$($_.Value -replace "'", "''")'"
+        }
+    }
     Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit -Command & { cd '$($PWD.Path)'; & '$scriptPath' $($args -join ' ') }" -Verb RunAs
     exit
 }
@@ -275,11 +295,28 @@ if ($sshKeysSource) {
     Write-Host "[--] SSH keys: no overlay has ssh/authorized_keys; skipped" -ForegroundColor DarkGray
 }
 
-# bin/ holds the commands agents need too, so it goes on PATH rather than in the profile.
-$binPath = Join-Path $dotfilesPath "bin"
-switch (Add-UserPathEntry -Directory $binPath) {
-    'AlreadyPresent' { Write-Host "[OK] $binPath already on the user PATH" -ForegroundColor Green }
-    'Added'          { Write-Host "[OK] $binPath added to the user PATH; open a new shell to pick it up" -ForegroundColor Green }
+# bin/ and ~\.local\bin hold commands agents need too, so they go on PATH rather than in the profile.
+$pathEntries = Get-ManagedUserPathEntries -RepoPath $dotfilesPath -UserProfile $env:USERPROFILE
+foreach ($dir in $pathEntries) {
+    switch (Add-UserPathEntry -Directory $dir) {
+        'AlreadyPresent' { Write-Host "[OK] $dir already on the user PATH" -ForegroundColor Green }
+        'Added'          { Write-Host "[OK] $dir added to the user PATH; open a new shell to pick it up" -ForegroundColor Green }
+    }
+}
+
+# Entries in temp and agent scratch directories, or that point nowhere; see user-path.ps1.
+$prune = Invoke-UserPathPrune -Keep (Get-UserPathKeep -RepoPath $dotfilesPath -UserProfile $env:USERPROFILE) -Apply:$PruneUserPath
+if ($prune.Removed.Count -eq 0) {
+    Write-Host "[OK] user PATH has no stale entries" -ForegroundColor Green
+} else {
+    $verb = if ($prune.Applied) { "removed" } else { "would remove (dry run)" }
+    Write-Host "[OK] user PATH: $verb $($prune.Removed.Count) stale entries, $($prune.LengthBefore) -> $($prune.LengthAfter) characters:" -ForegroundColor $(if ($prune.Applied) { 'Green' } else { 'Yellow' })
+    foreach ($item in $prune.Removed) { Write-Host "     $($item.Reason): $($item.Entry)" -ForegroundColor DarkGray }
+    if ($prune.Applied) {
+        Write-Host "     the old user PATH is saved in $($prune.BackupPath)" -ForegroundColor Yellow
+    } else {
+        Write-Host "     run setup.ps1 -PruneUserPath to remove them" -ForegroundColor Yellow
+    }
 }
 Write-Host ""
 # Tools: this script is already elevated, so the whole manifest installs here, including the

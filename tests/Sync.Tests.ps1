@@ -53,7 +53,12 @@ Describe 'sync.ps1' {
         Copy-Item (Join-Path $repoRoot 'powershell\*.ps1') (Join-Path $seed 'powershell')
         Set-Content -LiteralPath (Join-Path $seed 'powershell\install-tools.ps1') -Value '[pscustomobject]@{ Ok = 1 }; exit 0'
         Set-Content -LiteralPath (Join-Path $seed 'powershell\deploy-secrets.ps1') -Value '[pscustomobject]@{ Ok = 1 }; exit 0'
-        Set-Content -LiteralPath (Join-Path $seed 'powershell\user-path.ps1') -Value 'function Add-UserPathEntry { param($Directory) "AlreadyPresent" }'
+        Set-Content -LiteralPath (Join-Path $seed 'powershell\user-path.ps1') -Value @(
+            'function Get-ManagedUserPathEntries { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
+            'function Get-UserPathKeep { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
+            'function Add-UserPathEntry { param($Directory) "AlreadyPresent" }'
+            'function Invoke-UserPathPrune { param($Keep) [pscustomobject]@{ Removed = @() } }'
+        )
         $seen = Join-Path $TestDrive 'seen.txt'
         $marker = Join-Path $private 'personal\marker'
         [IO.File]::WriteAllText((Join-Path $seed 'ai\install.sh'), "cat '$($marker -replace '\\', '/')' > '$($seen -replace '\\', '/')'`n")
