@@ -8,16 +8,16 @@
 # already open keeps the PATH it started with.
 
 # The directories setup.ps1 and sync.ps1 keep on the user PATH: the repo's bin/, and ~\.local\bin,
-# where uv puts its tools (cswap) and Claude Code's installer puts claude.
+# where uv puts its tools (cswap) and Claude Code's installer puts claude. With no $RepoPath, as
+# when setup.ps1 runs from a folder that is not a checkout, only ~\.local\bin.
 function Get-ManagedUserPathEntries {
     param(
-        [Parameter(Mandatory)][string]$RepoPath,
+        [AllowEmptyString()][AllowNull()][string]$RepoPath,
         [Parameter(Mandatory)][string]$UserProfile
     )
-    return @(
-        (Join-Path $RepoPath 'bin'),
-        (Join-Path $UserProfile '.local\bin')
-    )
+    $entries = @()
+    if ($RepoPath) { $entries += Join-Path $RepoPath 'bin' }
+    return @($entries) + (Join-Path $UserProfile '.local\bin')
 }
 
 # The entries the prune never removes: the managed ones, and the user's own .NET global tools
@@ -26,19 +26,25 @@ function Get-ManagedUserPathEntries {
 # after.
 function Get-UserPathKeep {
     param(
-        [Parameter(Mandatory)][string]$RepoPath,
+        [AllowEmptyString()][AllowNull()][string]$RepoPath,
         [Parameter(Mandatory)][string]$UserProfile
     )
     return @(Get-ManagedUserPathEntries -RepoPath $RepoPath -UserProfile $UserProfile) + (Join-Path $UserProfile '.dotnet\tools')
 }
 
 # An entry as Windows resolves it, for comparison: surrounding quotes dropped (cmd.exe reads a
-# quoted entry), %VAR% references expanded, forward slashes turned back, a trailing backslash
-# ignored but a drive root's. Compare the results case-insensitively.
+# quoted entry), %VAR% references expanded, forward slashes turned back, '.' and '..' collapsed
+# in a full path, and a trailing backslash ignored but a drive root's ('C:\' stays a root, 'C:'
+# stays drive-relative). Compare the results case-insensitively.
 function ConvertTo-PathKey {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Entry)
-    $key = [Environment]::ExpandEnvironmentVariables($Entry.Trim().Trim('"').Trim()).Replace('/', '\').TrimEnd('\')
-    if ($key -match '^[A-Za-z]:$') { $key += '\' }
+    $path = [Environment]::ExpandEnvironmentVariables($Entry.Trim().Trim('"').Trim()).Replace('/', '\')
+    if ($path -match '^([A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') {
+        # A path Windows itself cannot read, such as one with a '|' in it, is compared as written.
+        try { $path = [IO.Path]::GetFullPath($path) } catch [ArgumentException], [NotSupportedException], [IO.PathTooLongException] { }
+    }
+    $key = $path.TrimEnd('\')
+    if ($key -match '^[A-Za-z]:$' -and $path -match '^[A-Za-z]:\\') { $key += '\' }
     return $key
 }
 
@@ -224,38 +230,49 @@ function Add-UserPathEntry {
     return 'Added'
 }
 
-# Writes $Value to a new timestamped file in $Directory and returns its path.
+# Writes $Value to a new timestamped file in $Directory and returns its path. The file holds the
+# value alone, so it can be read as it is; its name carries the registry kind
+# (user-path-<time>.ExpandString.txt), which decides whether %VAR% references in it expand.
 function Save-UserPathBackup {
     param(
         [Parameter(Mandatory)][AllowEmptyString()][string]$Value,
-        [Parameter(Mandatory)][string]$Directory
+        [Parameter(Mandatory)][string]$Directory,
+        [Microsoft.Win32.RegistryValueKind]$Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
     )
     if (-not (Test-Path -LiteralPath $Directory)) { New-Item -ItemType Directory -Path $Directory -Force | Out-Null }
-    $path = Join-Path $Directory ("user-path-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+    $path = Join-Path $Directory ("user-path-{0}.{1}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'), $Kind)
     if (Test-Path -LiteralPath $path) { throw "user PATH backup $path already exists; not overwriting it" }
     [IO.File]::WriteAllText($path, $Value, (New-Object System.Text.UTF8Encoding $false))
     return $path
 }
 
-# The value a Save-UserPathBackup file holds. Read as UTF-8 whatever the console's code page:
-# Windows PowerShell's Get-Content would read the file as ANSI and garble a non-ASCII path.
+# The value and registry kind a Save-UserPathBackup file holds; a file whose name names no kind is
+# ExpandString, the kind Windows gives the user PATH. Read as UTF-8 whatever the console's code
+# page: Windows PowerShell's Get-Content would read the file as ANSI and garble a non-ASCII path.
 function Read-UserPathBackup {
     param([Parameter(Mandatory)][string]$Path)
-    return [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+    $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    if ((Split-Path $Path -Leaf) -match '\.(String|ExpandString)\.txt$') { $kind = [Microsoft.Win32.RegistryValueKind]$Matches[1] }
+    return [pscustomobject]@{
+        Value = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+        Kind  = $kind
+    }
 }
 
-# Puts a Save-UserPathBackup file back as the user PATH.
+# Puts a Save-UserPathBackup file back as the user PATH, with the kind it had.
 function Restore-UserPathBackup {
     param([Parameter(Mandatory)][string]$Path)
-    Set-UserPathValue -Value (Read-UserPathBackup -Path $Path)
+    $backup = Read-UserPathBackup -Path $Path
+    Set-UserPathValue -Value $backup.Value -Kind $backup.Kind
 }
 
 # The prune of the stored user PATH: what Get-PathPrunePlan would remove, and with -Apply, the
 # removal, after the old value is saved to a file in $BackupDirectory (BackupPath in the result).
 # Without -Apply nothing is written. -NoDiskCheck skips the Missing rule, which looks at every
 # entry on disk, for a caller that only counts and must stay fast while a share is offline. A
-# user PATH that changes while the plan is made, as an installer can change it, stops the prune
-# rather than lose the new entry.
+# user PATH that changes while the plan is made or the backup written, as an installer can change
+# it, stops the prune rather than lose the new entry. The registry has no compare-and-set, so a
+# change between the last read and the write, two registry calls apart, is still overwritten.
 function Invoke-UserPathPrune {
     param(
         [string[]]$Keep = @(),
@@ -280,10 +297,10 @@ function Invoke-UserPathPrune {
         BackupPath   = $null
     }
     if ($Apply -and $plan.Removed.Count -gt 0) {
+        $result.BackupPath = Save-UserPathBackup -Value $current.Value -Directory $BackupDirectory -Kind $current.Kind
         if ((Get-UserPathValue).Value -cne $current.Value) {
             throw "the user PATH changed while the prune was being planned; nothing was removed, run it again"
         }
-        $result.BackupPath = Save-UserPathBackup -Value $current.Value -Directory $BackupDirectory
         Set-UserPathValue -Value $plan.PathList -Kind $current.Kind
         $result.Applied = $true
     }

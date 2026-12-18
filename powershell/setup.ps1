@@ -7,7 +7,9 @@ param(
     [switch]$Force,
     [switch]$Check,
     # Take the stale entries off the user PATH; without it, setup only lists them.
-    [switch]$PruneUserPath
+    [switch]$PruneUserPath,
+    # Set by setup.ps1 on its own elevated copy: the user PATH step already ran, as the signed-in user.
+    [switch]$UserPathDone
 )
 
 $ErrorActionPreference = "Stop"
@@ -154,31 +156,36 @@ Write-Host ""
 #
 # Before the elevation, so it is the signed-in user's PATH, with their mapped drives in sight: an
 # elevated copy can run as another account, and does not see the drives this session mapped, which
-# would make their entries look missing. The elevated copy is not asked to prune again.
+# would make their entries look missing. The elevated copy gets -UserPathDone and skips this.
 # bin/ and ~\.local\bin hold commands agents need too, so they go on PATH rather than in the profile.
+# bin/ only when this script sits in a checkout: from a staging folder, the checkout is chosen or
+# cloned further down, and its bin/ is added there.
 $pathRepo = Split-Path $PSScriptRoot -Parent
-$pathEntries = Get-ManagedUserPathEntries -RepoPath $pathRepo -UserProfile $env:USERPROFILE
-foreach ($dir in $pathEntries) {
-    switch (Add-UserPathEntry -Directory $dir) {
-        'AlreadyPresent' { Write-Host "[OK] $dir already on the user PATH" -ForegroundColor Green }
-        'Added'          { Write-Host "[OK] $dir added to the user PATH; open a new shell to pick it up" -ForegroundColor Green }
+if (-not (Test-Path -LiteralPath (Join-Path $pathRepo ".git"))) { $pathRepo = $null }
+if (-not $UserPathDone) {
+    $pathEntries = Get-ManagedUserPathEntries -RepoPath $pathRepo -UserProfile $env:USERPROFILE
+    foreach ($dir in $pathEntries) {
+        switch (Add-UserPathEntry -Directory $dir) {
+            'AlreadyPresent' { Write-Host "[OK] $dir already on the user PATH" -ForegroundColor Green }
+            'Added'          { Write-Host "[OK] $dir added to the user PATH; open a new shell to pick it up" -ForegroundColor Green }
+        }
     }
-}
 
-# Entries in temp and agent scratch directories, or that point nowhere; see user-path.ps1.
-$prune = Invoke-UserPathPrune -Keep (Get-UserPathKeep -RepoPath $pathRepo -UserProfile $env:USERPROFILE) -Apply:$PruneUserPath
-if ($prune.Removed.Count -eq 0) {
-    Write-Host "[OK] user PATH has no stale entries" -ForegroundColor Green
-} elseif ($prune.Applied) {
-    Write-Host "[OK] user PATH: removed $($prune.Removed.Count) stale entries, $($prune.LengthBefore) -> $($prune.LengthAfter) characters:" -ForegroundColor Green
-    foreach ($item in $prune.Removed) { Write-Host "     $($item.Reason): $($item.Entry)" -ForegroundColor DarkGray }
-    Write-Host "     the old user PATH is saved in $($prune.BackupPath)" -ForegroundColor Yellow
-} else {
-    Write-Host "[!!] user PATH: $($prune.Removed.Count) stale entries, $($prune.LengthBefore) -> $($prune.LengthAfter) characters without them (dry run):" -ForegroundColor Yellow
-    foreach ($item in $prune.Removed) { Write-Host "     $($item.Reason): $($item.Entry)" -ForegroundColor DarkGray }
-    Write-Host "     run setup.ps1 -PruneUserPath to remove them" -ForegroundColor Yellow
+    # Entries in temp and agent scratch directories, or that point nowhere; see user-path.ps1.
+    $prune = Invoke-UserPathPrune -Keep (Get-UserPathKeep -RepoPath $pathRepo -UserProfile $env:USERPROFILE) -Apply:$PruneUserPath
+    if ($prune.Removed.Count -eq 0) {
+        Write-Host "[OK] user PATH has no stale entries" -ForegroundColor Green
+    } elseif ($prune.Applied) {
+        Write-Host "[OK] user PATH: removed $($prune.Removed.Count) stale entries, $($prune.LengthBefore) -> $($prune.LengthAfter) characters:" -ForegroundColor Green
+        foreach ($item in $prune.Removed) { Write-Host "     $($item.Reason): $($item.Entry)" -ForegroundColor DarkGray }
+        Write-Host "     the old user PATH is saved in $($prune.BackupPath)" -ForegroundColor Yellow
+    } else {
+        Write-Host "[!!] user PATH: $($prune.Removed.Count) stale entries, $($prune.LengthBefore) -> $($prune.LengthAfter) characters without them (dry run):" -ForegroundColor Yellow
+        foreach ($item in $prune.Removed) { Write-Host "     $($item.Reason): $($item.Entry)" -ForegroundColor DarkGray }
+        Write-Host "     run setup.ps1 -PruneUserPath to remove them" -ForegroundColor Yellow
+    }
+    Write-Host ""
 }
-Write-Host ""
 
 # Elevation is NOT for the symlinks. The managed-link module uses `cmd /c mklink`, which honours
 # Developer Mode and works unelevated - measured; PowerShell 5.1's New-Item -ItemType SymbolicLink
@@ -193,9 +200,9 @@ if (-not $isAdmin) {
     
     # Relaunch script as Administrator
     $scriptPath = $PSCommandPath
-    # The user PATH is done above, as this user, so the elevated copy only reports it.
-    $relaunchArgs = Get-RelaunchArguments -BoundParameters $PSBoundParameters -Exclude 'PruneUserPath'
-    Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit -Command & { cd '$($PWD.Path)'; & '$scriptPath' $relaunchArgs }" -Verb RunAs
+    # The user PATH is done above, as this user, so the elevated copy leaves it alone.
+    $relaunchArgs = Get-RelaunchArguments -BoundParameters $PSBoundParameters -Exclude 'PruneUserPath', 'UserPathDone'
+    Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit -Command & { cd '$($PWD.Path)'; & '$scriptPath' $relaunchArgs -UserPathDone }" -Verb RunAs
     exit
 }
 
@@ -322,7 +329,8 @@ if ($sshKeysSource) {
 }
 
 # Run from outside a checkout, setup uses the clone above, whose bin/ the user PATH step at the top
-# could not know.
+# could not know. This is the one user PATH write after the elevation, so on a machine where the
+# elevated copy runs as another account, that account's PATH gets it.
 if ($dotfilesPath -ne $pathRepo) {
     $cloneBin = Join-Path $dotfilesPath "bin"
     if ((Add-UserPathEntry -Directory $cloneBin) -eq 'Added') {

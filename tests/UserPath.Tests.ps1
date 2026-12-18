@@ -11,6 +11,10 @@ Describe 'Get-ManagedUserPathEntries' {
         Get-ManagedUserPathEntries -RepoPath 'C:\src\dotfiles' -UserProfile 'C:\Users\me' |
             Should -Be @('C:\src\dotfiles\bin', 'C:\Users\me\.local\bin')
     }
+
+    It 'is only ~\.local\bin with no repo, as from a folder that is not a checkout' {
+        Get-ManagedUserPathEntries -RepoPath $null -UserProfile 'C:\Users\me' | Should -Be @('C:\Users\me\.local\bin')
+    }
 }
 
 Describe 'Get-UserPathKeep' {
@@ -100,7 +104,20 @@ Describe 'Get-PathPrunePlan' {
     }
 
     It 'keeps a drive root' {
-        (Get-PathPrunePlan -PathList 'C:\;D:\' -Exists $everything).Removed | Should -BeNullOrEmpty
+        (Get-PathPrunePlan -PathList 'C:\;D:/' -Exists $everything).Removed | Should -BeNullOrEmpty
+    }
+
+    It 'drops a bare drive as drive-relative, and keeps the root beside it' {
+        $plan = Get-PathPrunePlan -PathList 'C:;C:\' -Exists $everything
+        Get-Reason $plan 'C:' | Should -Be 'NotAbsolute'
+        $plan.Kept | Should -Be @('C:\')
+    }
+
+    It 'judges an entry with .. by where it leads' {
+        $plan = Get-PathPrunePlan -PathList 'C:\Temp\..\Tools\bin;C:\Tools\x\..\bin;D:\Tools\..\Temp\x' -Exists $everything
+        $plan.Kept | Should -Be @('C:\Temp\..\Tools\bin')
+        Get-Reason $plan 'C:\Tools\x\..\bin' | Should -Be 'Duplicate'
+        Get-Reason $plan 'D:\Tools\..\Temp\x' | Should -Be 'Scratch'
     }
 
     It "drops an entry under a drive's top-level Temp or tmp folder" {
@@ -232,41 +249,57 @@ Describe 'Save-UserPathBackup and Read-UserPathBackup' {
 
     It 'reads back a non-ASCII value as it was written' {
         $value = "C:\Users\J$([char]0xF6)hn\B$([char]0xF6)cker\bin;C:\b"
-        Read-UserPathBackup -Path (Save-UserPathBackup -Value $value -Directory (Join-Path $TestDrive 'utf8')) | Should -BeExactly $value
+        (Read-UserPathBackup -Path (Save-UserPathBackup -Value $value -Directory (Join-Path $TestDrive 'utf8'))).Value | Should -BeExactly $value
+    }
+
+    It 'reads back the registry kind it was saved with' {
+        $dir = Join-Path $TestDrive 'kinds'
+        (Read-UserPathBackup -Path (Save-UserPathBackup -Value 'C:\a' -Directory $dir -Kind String)).Kind | Should -Be 'String'
+        Start-Sleep -Milliseconds 5
+        (Read-UserPathBackup -Path (Save-UserPathBackup -Value 'C:\a' -Directory $dir)).Kind | Should -Be 'ExpandString'
+    }
+
+    It 'reads a backup whose name names no kind as ExpandString' {
+        $path = Join-Path $TestDrive 'user-path-old.txt'
+        [IO.File]::WriteAllText($path, 'C:\a')
+        (Read-UserPathBackup -Path $path).Kind | Should -Be 'ExpandString'
     }
 }
 
 Describe 'Invoke-UserPathPrune' {
     BeforeEach {
-        $script:writes = New-Object System.Collections.Generic.List[string]
-        $script:stored = 'C:\Windows;D:\Temp\agent\.dotnet\tools'
-        Mock Get-UserPathValue { [pscustomobject]@{ Value = $script:stored; Kind = [Microsoft.Win32.RegistryValueKind]::String } }
+        # The kept entry is the Windows folder wherever Windows is installed, as the plan looks on disk.
+        $script:windows = $env:SystemRoot
+        $script:calls = New-Object System.Collections.Generic.List[string]
+        $script:stored = "$script:windows;D:\Temp\agent\.dotnet\tools"
+        Mock Get-UserPathValue { $script:calls.Add('read'); [pscustomobject]@{ Value = $script:stored; Kind = [Microsoft.Win32.RegistryValueKind]::String } }
         Mock Get-ScratchRoots { @() }
-        Mock Save-UserPathBackup { $script:writes.Add("backup:$Value"); 'C:\backup.txt' }
-        Mock Set-UserPathValue { $script:writes.Add("set:${Value}:$Kind") }
+        Mock Save-UserPathBackup { $script:calls.Add("backup:${Value}:$Kind"); 'C:\backup.txt' }
+        Mock Set-UserPathValue { $script:calls.Add("set:${Value}:$Kind") }
+        function Get-Writes { @($script:calls | Where-Object { $_ -ne 'read' }) }
     }
 
     It 'only lists without -Apply' {
         $result = Invoke-UserPathPrune
         @($result.Removed | ForEach-Object Entry) | Should -Be @('D:\Temp\agent\.dotnet\tools')
         $result.Applied | Should -BeFalse
-        $script:writes | Should -BeNullOrEmpty
+        Get-Writes | Should -BeNullOrEmpty
     }
 
-    It 'backs up, then writes, keeping the value kind, with -Apply' {
+    It 'backs up, reads again, then writes, keeping the value kind, with -Apply' {
         $result = Invoke-UserPathPrune -Apply
-        $script:writes | Should -Be @('backup:C:\Windows;D:\Temp\agent\.dotnet\tools', 'set:C:\Windows:String')
+        $script:calls | Should -Be @('read', "backup:${script:stored}:String", 'read', "set:${script:windows}:String")
         $result.BackupPath | Should -Be 'C:\backup.txt'
         $result.Applied | Should -BeTrue
     }
 
     It 'writes nothing when nothing is stale' {
-        $script:stored = 'C:\Windows'
+        $script:stored = $script:windows
         (Invoke-UserPathPrune -Apply).Applied | Should -BeFalse
-        $script:writes | Should -BeNullOrEmpty
+        Get-Writes | Should -BeNullOrEmpty
     }
 
-    It 'writes nothing when the user PATH changed while it planned' {
+    It 'does not write the user PATH when it changed while it planned or backed up' {
         $script:reads = 0
         Mock Get-UserPathValue {
             $script:reads++
@@ -274,11 +307,11 @@ Describe 'Invoke-UserPathPrune' {
             [pscustomobject]@{ Value = $value; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
         }
         { Invoke-UserPathPrune -Apply } | Should -Throw '*changed*'
-        $script:writes | Should -BeNullOrEmpty
+        @(Get-Writes | Where-Object { $_ -like 'set:*' }) | Should -BeNullOrEmpty
     }
 
     It 'does not look on disk with -NoDiskCheck' {
-        $script:stored = "C:\Windows\no-such-dir-$([guid]::NewGuid())"
+        $script:stored = Join-Path $script:windows "no-such-dir-$([guid]::NewGuid())"
         (Invoke-UserPathPrune -NoDiskCheck).Removed | Should -BeNullOrEmpty
         (Invoke-UserPathPrune).Removed.Reason | Should -Be 'Missing'
     }

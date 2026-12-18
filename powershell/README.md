@@ -52,7 +52,7 @@ What it does, idempotently:
 - Writes `~/.gitconfig-overlays`, which includes each overlay's `git/gitconfig`
 - Writes `~/.ssh/authorized_keys` from the one overlay that has `ssh/authorized_keys`, backing up a file it did not write
 - Puts the repo's `bin/` and `~\.local\bin` on the user PATH, so `md-lint`, `cswap` and `claude` run in every shell, agents' included
-- Lists the stale user PATH entries (in a temp folder, not a full path, missing, or duplicated); with `-PruneUserPath` it removes them, after saving the old value to `%LOCALAPPDATA%\dotfiles\user-path-<time>.txt`. Both user PATH steps run before the elevation, as the signed-in user
+- Lists the stale user PATH entries (in a temp folder, not a full path, missing, or duplicated); with `-PruneUserPath` it removes them, after saving the old value to `%LOCALAPPDATA%\dotfiles\user-path-<time>.<kind>.txt`. Both user PATH steps run before the elevation, as the signed-in user, and the elevated copy (started with `-UserPathDone`) does not repeat them. The one write after the elevation is the clone's `bin/` when `setup.ps1` runs from a folder that is not a checkout; where the elevated copy runs as another account, that account's user PATH gets it
 - Installs every tool declared in `tools.psd1`, including those the scheduled task is not allowed to install unwatched
 - Offers to reload the profile
 
