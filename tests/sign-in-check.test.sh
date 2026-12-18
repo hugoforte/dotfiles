@@ -132,6 +132,20 @@ assert_eq "a failed refresh, an end that passed and an end five days off are due
 MACBOOK: two@example.com, ended 2026-12-18. Run: cswap login 2
 MACBOOK: four@example.com, ends 2026-12-23 (in 5 days). Run: cswap login 4" "$(cat "$work/curl-body")"
 
+reset
+printf '{"accounts":[{"number":1,"email":"one@example.com","usageStatus":"no_credentials"},{"number":2,"email":"two@example.com","usageStatus":"token_expired","loginExpiresAt":"2027-01-10T13:33:16Z"}]}\n' > "$work/list.json"
+check > /dev/null
+assert_eq "an account with no stored login is due; an expired token alone is not" \
+    "MACBOOK: one@example.com, no stored login. Run: cswap login 1" "$(cat "$work/curl-body")"
+
+# The days count in the Mac's own zone: 23:30 UTC on the 23rd is the 24th at 00:30 in CET.
+reset
+printf '{"accounts":[{"number":1,"email":"one@example.com","usageStatus":"ok","loginExpiresAt":"2026-12-23T23:30:00Z"},{"number":2,"email":"two@example.com","usageStatus":"ok","loginExpiresAt":"2026-12-23T22:30:00Z"}]}\n' > "$work/list.json"
+out="$(TZ=CET-1 check)"
+assert_eq "an end past local midnight counts as the next local day" "y" "$(says "$out" "sign-in one@example.com: ends 2026-12-24")"
+assert_eq "so only the end before it is due, five local days off" \
+    "MACBOOK: two@example.com, ends 2026-12-23 (in 5 days). Run: cswap login 2" "$(cat "$work/curl-body")"
+
 # --- ~/.claude and the extra folders ------------------------------------------------------------
 
 reset
@@ -140,13 +154,13 @@ printf '{"loggedIn":true,"email":"me@example.com","loginExpiresAt":"2026-12-19T1
 mkdir -p "$home/.claude-extra" "$work/other dir"
 printf '{"loggedIn":false,"loginExpiresAt":null}\n' > "$home/.claude-extra/status.json"
 printf '{"loggedIn":true,"email":"other@example.com","loginExpiresAt":"2026-12-21T12:00:00Z"}\n' > "$work/other dir/status.json"
-printf '# folders\r\n~/.claude-extra   # a comment\r\nrelative/.claude-x\r\n' > "$overlay/ai/claude/config-dirs"
+printf '# folders\r\n~/.claude-extra   # a comment\r\nrelative/.claude-x\r\n~/.claude\r\n' > "$overlay/ai/claude/config-dirs"
 printf '%s\n~/.claude-extra' "$work/other dir" > "$overlay/machines/MACBOOK.config-dirs"
 out="$(check)"; rc=$?
 assert_eq "a run with folders not signed in succeeds" "0" "$rc"
-assert_eq "~/.claude, each named folder once, and a folder not signed in, each with its command" \
+assert_eq "~/.claude once, each named folder once, and a folder not signed in by its name, each with its command" \
 "MACBOOK: me@example.com, ends 2026-12-19 (tomorrow). Run: claude auth login
-MACBOOK: , not signed in. Run: CLAUDE_CONFIG_DIR=~/.claude-extra claude auth login
+MACBOOK: ~/.claude-extra, not signed in. Run: CLAUDE_CONFIG_DIR=~/.claude-extra claude auth login
 MACBOOK: other@example.com, ends 2026-12-21 (in 3 days). Run: CLAUDE_CONFIG_DIR='$work/other dir' claude auth login" "$(cat "$work/curl-body")"
 rm -f "$overlay/ai/claude/config-dirs" "$overlay/machines/MACBOOK.config-dirs"
 
@@ -218,17 +232,34 @@ mv "$work/sign-in-alerts" "$overlay/ai/claude/sign-in-alerts"
 
 # --- Failures -----------------------------------------------------------------------------------
 
+# A read that fails is a line of the push, naming what failed; the other logins are still read.
 reset
 printf '{"error":"x"}\n' > "$work/list.json"
 out="$(check)"; rc=$?
-assert_eq "cswap output with no accounts list fails the run" "1" "$rc"
-assert_eq "naming it" "y" "$(says "$out" "list --json printed something other than an accounts list")"
+assert_eq "cswap output with no accounts list is no failure" "0" "$rc"
+assert_eq "it is pushed with the rest, naming it" \
+"MACBOOK: claude-swap, could not read it: cswap list --json printed no accounts list. Run: cswap list
+MACBOOK: me@example.com, ends 2026-12-20 (in 2 days). Run: claude auth login" "$(cat "$work/curl-body")"
+
+reset
+: > "$work/list.json"
+out="$(check)"
+assert_eq "so is cswap output that is empty" "y" "$(says "$out" "sign-in claude-swap: could not read it: cswap list --json printed nothing")"
 printf '{"accounts":[]}\n' > "$work/list.json"
 
 reset
+mv "$home/.local/bin/claude" "$work/claude"
 printf '#!/bin/sh\nexit 4\n' > "$home/.local/bin/claude"
+chmod +x "$home/.local/bin/claude"
 out="$(check)"; rc=$?
-assert_eq "a claude that fails fails the run" "1" "$rc"
-assert_eq "naming its exit code" "y" "$(says "$out" "claude auth status --json exited 4")"
+assert_eq "a claude that fails is no failure" "0" "$rc"
+assert_eq "it is pushed, naming its exit code" \
+    "MACBOOK: ~/.claude, could not read it: claude auth status --json exited 4. Run: claude auth login" "$(cat "$work/curl-body")"
+
+reset
+printf '#!/bin/sh\nexit 0\n' > "$home/.local/bin/claude"
+out="$(check)"
+assert_eq "and a claude that prints nothing" "y" "$(says "$out" "sign-in ~/.claude: could not read it: claude auth status --json printed nothing")"
+mv "$work/claude" "$home/.local/bin/claude"
 
 assert_summary "sign-in-check"

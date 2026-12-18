@@ -3,7 +3,7 @@
 # Pulls this repo and its overlay repos, runs rig update when there is a rig checkout, then brings
 # the Mac in line with them: macos/setup.sh (the links, ~/.gitconfig-overlays, the Brewfiles only
 # when one changed, ai/install.sh), then the skill secrets when machine.local.psd1 declares
-# SearchRoots. The Mac's counterpart of
+# SearchRoots, then the "sign-ins due" push (macos/check-sign-ins.sh). The Mac's counterpart of
 # powershell/sync.ps1, run by the LaunchAgent macos/install-sync-agent.sh installs
 # (docs/adr/0009-a-launchagent-syncs-the-mac.md). Safe unattended: fast-forward only, never
 # commits or pushes.

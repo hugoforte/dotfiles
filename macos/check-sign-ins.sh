@@ -14,7 +14,8 @@
 # The logins: every account `cswap list --json` lists, disabled ones included, the login in ~/.claude
 # when it is not one of those, and every extra Claude config folder an overlay names
 # (ai/claude/config-dirs, machines/<KEY>.config-dirs), each through `claude auth status --json`. A
-# claude-swap older than its MinVersion in powershell/tools.psd1 is not read, and the push says so.
+# claude-swap older than its MinVersion in powershell/tools.psd1 is not read, and the push says so;
+# so is a login it could not read, naming what failed, and the others are still read.
 # The push goes to the ntfy topic an overlay's ai/claude/sign-in-alerts names, with the token it
 # names from ~/.agent-secrets, which curl reads from its standard input, so it is never on a
 # command line. Needs jq. SIGN_IN_CHECK_NOW (seconds since 1970) stands in for the clock.
@@ -82,6 +83,12 @@ version_lt() {
 
 # --- The logins, one JSON object a line: email, ends, failed, signedOut, problem, command -------
 
+# unread <name> <why> <command>: a login that could not be read, as a problem of its own, so the
+# push names it rather than the whole check failing on it.
+unread() {
+    jq -nc --arg e "$1" --arg p "could not read it: $2" --arg c "$3" '{email: $e, problem: $p, command: $c}'
+}
+
 if [ -n "$CSWAP" ]; then
     MIN_VERSION="$(sed -n "/Id = 'claude-swap'\$/,/}/s/.*MinVersion = '\([^']*\)'.*/\1/p" "$REPO/powershell/tools.psd1")"
     [ -n "$MIN_VERSION" ] || die "no MinVersion on claude-swap's entry in $REPO/powershell/tools.psd1"
@@ -91,16 +98,27 @@ if [ -n "$CSWAP" ]; then
             --arg c "sh $(shown "$REPO/macos/install-cswap-agent.sh")" \
             '{email: "claude-swap", problem: $p, command: $c}' >> "$LOGINS"
     else
-        list="$("$CSWAP" list --json 2> /dev/null)" || die "$CSWAP list --json failed"
-        printf '%s\n' "$list" | jq -c '(.accounts // error("cswap list --json printed no accounts list"))[]
-            | {email: (.email // ""), ends: .loginExpiresAt, failed: (.usageStatus == "relogin_required"),
-               command: ("cswap login " + (.number | tostring))}' >> "$LOGINS" ||
-            die "$CSWAP list --json printed something other than an accounts list"
+        # An account with no stored login (no_credentials) needs a sign-in too.
+        list="$("$CSWAP" list --json 2> /dev/null < /dev/null)"
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+            unread claude-swap "cswap list --json exited $rc" "cswap list" >> "$LOGINS"
+        elif [ -z "$list" ]; then
+            unread claude-swap "cswap list --json printed nothing" "cswap list" >> "$LOGINS"
+        elif accounts="$(printf '%s\n' "$list" | jq -c '(.accounts // error("no accounts"))[]
+                | {email: (.email // ""), ends: .loginExpiresAt, failed: (.usageStatus == "relogin_required"),
+                   problem: (if .usageStatus == "no_credentials" then "no stored login" else null end),
+                   command: ("cswap login " + (.number | tostring))}' 2> /dev/null)"; then
+            [ -z "$accounts" ] || printf '%s\n' "$accounts" >> "$LOGINS"
+        else
+            unread claude-swap "cswap list --json printed no accounts list" "cswap list" >> "$LOGINS"
+        fi
     fi
 fi
 
-# claude_login <folder or empty> <command>: the login a Claude config folder holds, ~/.claude for
-# none. `claude auth status` exits 1 for a folder that is not signed in, and still prints its JSON.
+# claude_login <folder or empty> <name> <command>: the login a Claude config folder holds,
+# ~/.claude for none, named <name> when it has no email. `claude auth status` exits 1 for a folder
+# that is not signed in, and still prints its JSON.
 claude_login() {
     if [ -n "$1" ]; then
         out="$(CLAUDE_CONFIG_DIR="$1" "$CLAUDE" auth status --json 2> /dev/null < /dev/null)"
@@ -108,22 +126,27 @@ claude_login() {
         out="$(unset CLAUDE_CONFIG_DIR; "$CLAUDE" auth status --json 2> /dev/null < /dev/null)"
     fi
     rc=$?
-    [ "$rc" -le 1 ] || die "claude auth status --json exited $rc${1:+ for $1}"
-    printf '%s\n' "$out" | jq -c --arg c "$2" 'if has("loggedIn") | not then error("no loggedIn field") else . end
-        | {email: (.email // ""), ends: .loginExpiresAt, signedOut: (.loggedIn != true), command: $c}' ||
-        die "claude auth status --json printed no loggedIn field${1:+ for $1}"
+    if [ "$rc" -gt 1 ]; then
+        unread "$2" "claude auth status --json exited $rc" "$3"
+    elif [ -z "$out" ]; then
+        unread "$2" "claude auth status --json printed nothing" "$3"
+    elif ! printf '%s\n' "$out" | jq -c --arg n "$2" --arg c "$3" 'if has("loggedIn") | not then error("no loggedIn field") else . end
+            | {email: (if (.email // "") == "" then $n else .email end), ends: .loginExpiresAt, signedOut: (.loggedIn != true), command: $c}' 2> /dev/null; then
+        unread "$2" "claude auth status --json printed no loggedIn field" "$3"
+    fi
 }
 
 if [ -n "$CLAUDE" ]; then
-    home_login="$(claude_login "" "claude auth login")" || exit 1
+    home_login="$(claude_login "" "~/.claude" "claude auth login")" || exit 1
     home_email="$(printf '%s\n' "$home_login" | jq -r '.email | ascii_downcase')"
-    if [ -z "$home_email" ] || ! jq -r 'select(.command | startswith("cswap login")) | .email | ascii_downcase' "$LOGINS" | grep -Fqx "$home_email"; then
+    if ! jq -r 'select(.command | startswith("cswap login")) | .email | ascii_downcase' "$LOGINS" | grep -Fqx "$home_email"; then
         printf '%s\n' "$home_login" >> "$LOGINS"
     fi
 
     # Each folder an overlay names, once, as ai/install.sh reads the files: an absolute or ~/ path
-    # a line, # starting a comment; install warns of any other line.
-    seen=""
+    # a line, # starting a comment; install warns of any other line. ~/.claude itself is read above.
+    seen="
+$HOME/.claude"
     while IFS= read -r file; do
         [ -f "$file" ] || continue
         while IFS= read -r line || [ -n "$line" ]; do
@@ -141,7 +164,7 @@ $dir
 "*) continue ;; esac
             seen="$seen
 $dir"
-            claude_login "$dir" "CLAUDE_CONFIG_DIR=$(shown "$dir") claude auth login" >> "$LOGINS" || exit 1
+            claude_login "$dir" "$(shown "$dir")" "CLAUDE_CONFIG_DIR=$(shown "$dir") claude auth login" >> "$LOGINS" || exit 1
         done < "$file"
     done <<EOF
 $(overlay_sources ai/claude/config-dirs; overlay_sources "machines/{KEY}.config-dirs")

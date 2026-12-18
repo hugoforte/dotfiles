@@ -53,8 +53,22 @@ Describe 'ConvertFrom-CswapAccountList' {
         (ConvertFrom-CswapAccountList '{"accounts":[{"number":1,"email":"one@example.com","usageStatus":"ok"}]}').EndsAt | Should -BeNullOrEmpty
     }
 
+    It 'says an account with no stored login needs one' {
+        $json = '{"accounts":[{"number":1,"email":"one@example.com","usageStatus":"no_credentials"},{"number":2,"email":"two@example.com","usageStatus":"token_expired"}]}'
+
+        $accounts = @(ConvertFrom-CswapAccountList $json)
+
+        $accounts[0].Problem | Should -Be 'no stored login'
+        $accounts[1].Problem | Should -BeNullOrEmpty
+    }
+
     It 'refuses output with no accounts list' {
         { ConvertFrom-CswapAccountList '{"error":"x"}' } | Should -Throw '*no accounts list*'
+    }
+
+    It 'refuses empty output and output that is not JSON, without quoting it' {
+        { ConvertFrom-CswapAccountList '' } | Should -Throw 'cswap list --json printed nothing'
+        { ConvertFrom-CswapAccountList 'secret-looking {text' } | Should -Throw 'cswap list --json printed something other than JSON'
     }
 }
 
@@ -74,6 +88,10 @@ Describe 'ConvertFrom-ClaudeAuthStatus' {
 
     It 'refuses output with no loggedIn field' {
         { ConvertFrom-ClaudeAuthStatus '{}' } | Should -Throw '*loggedIn*'
+    }
+
+    It 'refuses empty output' {
+        { ConvertFrom-ClaudeAuthStatus '' } | Should -Throw 'claude auth status --json printed nothing'
     }
 }
 
@@ -123,6 +141,13 @@ Describe 'Get-ClaudeConfigDirFromFile' {
         $dirs = @(Get-ClaudeConfigDirFromFile -Path $first, $second, (Join-Path $dir 'missing') -HomePath 'C:\Users\me')
 
         $dirs | Should -Be @('C:\Users\me\.claude-extra', 'C:\Work\.claude-work', 'C:\Other\.claude-other')
+    }
+
+    It 'skips ~/.claude itself, which is read anyway' {
+        $file = Join-Path (New-WorkDir) 'config-dirs'
+        [IO.File]::WriteAllText($file, "~/.claude`nC:\Users\ME\.claude\`n~/.claude-extra`n")
+
+        Get-ClaudeConfigDirFromFile -Path $file -HomePath 'C:\Users\me' | Should -Be 'C:\Users\me\.claude-extra'
     }
 }
 
@@ -386,83 +411,123 @@ Describe 'Get-SignInLogin' {
             $after = $env:CLAUDE_CONFIG_DIR
         } finally { Remove-Item Env:CLAUDE_CONFIG_DIR }
 
-        $logins.Email | Should -Be @('me@example.com', '')
+        $logins.Email | Should -Be @('me@example.com', $extra)
         $logins[0].Command | Should -Be 'claude-sign-in'
         $logins[1].SignedOut | Should -BeTrue
         $logins[1].Command | Should -Be "claude-sign-in --config-dir `"$extra`""
         $after | Should -Be 'C:\left\alone'
     }
 
-    It 'fails naming the command that failed' {
-        New-Stubs -Dir $dir -List '' -HomeStatus ''
+    It 'gives a cswap it could not read as a problem naming the command, and still reads the rest' {
+        New-Stubs -Dir $dir -List '' -HomeStatus '{"loggedIn":true,"email":"me@example.com"}'
         Set-Content -LiteralPath (Join-Path $dir 'cswap.cmd') -Encoding Ascii -Value "@echo off`r`nexit /b 4"
 
-        { Get-SignInLogin -Cswap (Join-Path $dir 'cswap.cmd') } | Should -Throw '*cswap.cmd list --json exited 4*'
+        $logins = @(Get-SignInLogin -Cswap (Join-Path $dir 'cswap.cmd') -Claude (Join-Path $dir 'claude.cmd'))
+        $due = @(Get-DueSignIn -Login $logins -Now (Get-LocalNoon '2026-12-18'))
+
+        $logins.Email | Should -Be @('claude-swap', 'me@example.com')
+        $due.Count | Should -Be 1
+        $due[0].Reason | Should -BeLike 'could not read it: *cswap.cmd list --json exited 4'
+        $due[0].Command | Should -Be 'cswap list'
+    }
+
+    It 'gives a folder it could not read as a problem, and still reads the others' {
+        New-Stubs -Dir $dir -List '' -HomeStatus ''
+        $good = Join-Path $dir 'good'
+        New-Item -ItemType Directory -Force $good | Out-Null
+        [IO.File]::WriteAllText((Join-Path $good 'status.json'), '{"loggedIn":true,"email":"good@example.com"}')
+
+        $logins = @(Get-SignInLogin -Claude (Join-Path $dir 'claude.cmd') -ConfigDir $extra, $good)
+
+        $logins.Email | Should -Be @('~/.claude', $extra, 'good@example.com')
+        $logins[0].Problem | Should -Be 'could not read it: claude auth status --json printed nothing'
+        $logins[0].Command | Should -Be 'claude-sign-in'
+        $logins[1].SignedOut | Should -BeTrue
     }
 }
 
-Describe 'Get-ClaudeShadow' {
+Describe 'Find-SignInProgram' {
 
     BeforeAll {
-        $native = Join-Path $TestDrive 'home\.local\bin\claude.exe'
-        New-Item -ItemType Directory -Force (Split-Path $native) | Out-Null
-        [IO.File]::WriteAllText($native, '')
+        $onPath = Join-Path $TestDrive 'find\on-path'
+        $localBin = Join-Path $TestDrive 'find\local-bin'
+        New-Item -ItemType Directory -Force $onPath, $localBin | Out-Null
+        [IO.File]::WriteAllText((Join-Path $onPath 'claude.cmd'), "@echo off`r`n")
+        [IO.File]::WriteAllText((Join-Path $localBin 'claude.exe'), '')
+        [IO.File]::WriteAllText((Join-Path $localBin 'cswap.exe'), '')
+        $sys32 = Join-Path $env:SystemRoot 'System32'
     }
 
-    It 'says nothing when the native claude comes first' {
-        Get-ClaudeShadow -Found $native, 'C:\Users\me\AppData\Roaming\npm\claude.cmd' -Native $native | Should -BeNullOrEmpty
+    It 'takes the claude on PATH over a stray one in ~\.local\bin' {
+        $saved = $env:PATH
+        $env:PATH = "$onPath;$sys32"
+        try { $found = Find-SignInProgram -Name 'claude' -LocalBin $localBin } finally { $env:PATH = $saved }
+
+        $found | Should -Be (Join-Path $onPath 'claude.cmd')
     }
 
-    It 'names an npm claude ahead of it, with the command that removes it' {
-        Get-ClaudeShadow -Found 'C:\Users\me\AppData\Roaming\npm\claude.ps1', $native -Native $native |
-            Should -Be "claude on PATH is C:\Users\me\AppData\Roaming\npm\claude.ps1, ahead of the native $native; npm uninstall -g @anthropic-ai/claude-code"
+    It 'falls back to ~\.local\bin when PATH has none' {
+        $saved = $env:PATH
+        $env:PATH = $sys32
+        try { $found = Find-SignInProgram -Name 'cswap' -LocalBin $localBin } finally { $env:PATH = $saved }
+
+        $found | Should -Be (Join-Path $localBin 'cswap.exe')
     }
 
-    It 'names any other claude ahead of it, and where the native one is' {
-        Get-ClaudeShadow -Found 'C:\tools\claude.exe' -Native $native | Should -Match "remove it, or put .*\\\.local\\bin ahead of it on PATH$"
-    }
+    It 'is empty when there is none' {
+        $saved = $env:PATH
+        $env:PATH = $sys32
+        try { $found = Find-SignInProgram -Name 'no-such-program' -LocalBin $localBin } finally { $env:PATH = $saved }
 
-    It 'says nothing without a native claude' {
-        Get-ClaudeShadow -Found 'C:\tools\claude.exe' -Native (Join-Path $TestDrive 'none\claude.exe') | Should -BeNullOrEmpty
+        $found | Should -Be ''
     }
 }
 
 Describe 'claude-sign-in.cmd' {
 
     BeforeAll {
-        # The command puts %USERPROFILE%\.local\bin first on PATH, so the stubs live in a fixture
-        # home's .local\bin and USERPROFILE points there: the real claude and cswap are never run.
+        # Each run gets a PATH of the stub folder and System32 alone, and USERPROFILE a fixture
+        # home, so the real claude and cswap are never run.
         $command = Join-Path $repo 'bin\claude-sign-in.cmd'
         $fixtureHome = Join-Path $TestDrive 'sign-in-home'
-        $stubs = Join-Path $fixtureHome '.local\bin'
-        New-Item -ItemType Directory -Force $stubs | Out-Null
-        Set-Content -LiteralPath (Join-Path $stubs 'claude.cmd') -Encoding Ascii -Value "@echo off`r`necho claude %*^|%BROWSER%^|%CLAUDE_CONFIG_DIR%"
-        Set-Content -LiteralPath (Join-Path $stubs 'cswap.cmd') -Encoding Ascii -Value "@echo off`r`necho cswap %*^|%BROWSER%`r`nexit /b 3"
+        $localStubs = Join-Path $fixtureHome '.local\bin'
+        $pathStubs = Join-Path $TestDrive 'sign-in-path'
+        New-Item -ItemType Directory -Force $localStubs, $pathStubs | Out-Null
+        Set-Content -LiteralPath (Join-Path $pathStubs 'claude.cmd') -Encoding Ascii -Value "@echo off`r`necho claude %*^|%BROWSER%^|%CLAUDE_CONFIG_DIR%"
+        Set-Content -LiteralPath (Join-Path $pathStubs 'cswap.cmd') -Encoding Ascii -Value "@echo off`r`necho cswap %*^|%BROWSER%`r`nexit /b 3"
+        Set-Content -LiteralPath (Join-Path $localStubs 'claude.cmd') -Encoding Ascii -Value "@echo off`r`necho the stray claude"
+        Set-Content -LiteralPath (Join-Path $localStubs 'cswap.cmd') -Encoding Ascii -Value "@echo off`r`necho local cswap %*"
         $inPrivate = Join-Path $repo 'bin\open-inprivate.cmd'
+        $sys32 = Join-Path $env:SystemRoot 'System32'
 
         # The exit code decides, not stderr: under ErrorActionPreference Stop, as -CI runs, 5.1
         # turns the usage line the command writes there into a terminating error.
         function Invoke-SignIn {
+            param([string]$Path = "$pathStubs;$sys32", [string[]]$Arguments = @())
             $ErrorActionPreference = 'Continue'
-            $saved = $env:USERPROFILE
+            $savedHome = $env:USERPROFILE
+            $savedPath = $env:PATH
             $env:USERPROFILE = $fixtureHome
+            $env:PATH = $Path
             Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
             try {
-                $out = & $command @args 2>&1 | ForEach-Object { "$_" }
-                [pscustomobject]@{ Out = ($out -join "`n"); Exit = $LASTEXITCODE; Browser = $env:BROWSER }
-            } finally { $env:USERPROFILE = $saved }
+                $out = & $command @Arguments 2>&1 | ForEach-Object { "$_" }
+                [pscustomobject]@{ Out = ($out -join "`n"); Exit = $LASTEXITCODE }
+            } finally {
+                $env:USERPROFILE = $savedHome
+                $env:PATH = $savedPath
+            }
         }
     }
 
-    It 'runs the claude in ~\.local\bin, ahead of any other on PATH' {
-        $other = Join-Path $TestDrive 'other-claude'
-        New-Item -ItemType Directory -Force $other | Out-Null
-        Set-Content -LiteralPath (Join-Path $other 'claude.cmd') -Encoding Ascii -Value "@echo off`r`necho the other claude"
-        $savedPath = $env:PATH
-        $env:PATH = "$other;$env:PATH"
-        try { $run = Invoke-SignIn } finally { $env:PATH = $savedPath }
+    It 'runs the claude on PATH, not a stray one in ~\.local\bin' {
+        $run = Invoke-SignIn
 
         $run.Out | Should -Be "claude auth login|$inPrivate|"
+    }
+
+    It 'finds cswap in ~\.local\bin when PATH has none' {
+        (Invoke-SignIn -Path $sys32 -Arguments 2).Out | Should -Be 'local cswap login 2 --browser'
     }
 
     It 'signs ~/.claude in, with the InPrivate browser' {
@@ -473,24 +538,35 @@ Describe 'claude-sign-in.cmd' {
     }
 
     It 'signs a cswap account in through --browser, passing its exit on' {
-        $run = Invoke-SignIn 2
+        $run = Invoke-SignIn -Arguments 2
 
         $run.Out | Should -Be "cswap login 2 --browser|$inPrivate"
         $run.Exit | Should -Be 3
     }
 
     It 'signs another config folder in, a space in its path included' {
-        (Invoke-SignIn --config-dir 'C:\Users\me\.claude extra').Out | Should -Be "claude auth login|$inPrivate|C:\Users\me\.claude extra"
+        (Invoke-SignIn -Arguments '--config-dir', 'C:\Users\me\.claude extra').Out | Should -Be "claude auth login|$inPrivate|C:\Users\me\.claude extra"
     }
 
     It 'refuses --config-dir without a folder' {
-        $run = Invoke-SignIn --config-dir
+        $run = Invoke-SignIn -Arguments '--config-dir'
 
         $run.Out | Should -Match 'usage: claude-sign-in'
         $run.Exit | Should -Be 2
     }
 
-    It 'leaves the caller''s BROWSER alone' {
-        (Invoke-SignIn 2).Browser | Should -BeNullOrEmpty
+    It 'leaves BROWSER, CLAUDE_CONFIG_DIR and PATH as they were in the shell that called it' {
+        $savedHome = $env:USERPROFILE
+        $savedPath = $env:PATH
+        $env:USERPROFILE = $fixtureHome
+        $env:PATH = "$pathStubs;$sys32"
+        try {
+            $out = cmd.exe /d /v:on /c "call `"$command`" --config-dir C:\x >nul & if defined BROWSER (echo BROWSER leaked) else (echo BROWSER clean) & if defined CLAUDE_CONFIG_DIR (echo CLAUDE_CONFIG_DIR leaked) else (echo CLAUDE_CONFIG_DIR clean) & echo !PATH!"
+        } finally {
+            $env:USERPROFILE = $savedHome
+            $env:PATH = $savedPath
+        }
+
+        $out | Should -Be @('BROWSER clean', 'CLAUDE_CONFIG_DIR clean', "$pathStubs;$sys32")
     }
 }

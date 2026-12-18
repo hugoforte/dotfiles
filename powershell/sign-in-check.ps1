@@ -26,12 +26,22 @@ function ConvertTo-SignInInstant {
     return [DateTimeOffset]::Parse("$Value", [Globalization.CultureInfo]::InvariantCulture, $styles)
 }
 
+# Text as JSON, or a throw naming what printed it. The parser's own message is not passed on, since
+# it quotes the text.
+function ConvertFrom-SignInJson {
+    param([AllowEmptyString()][string]$Json, [Parameter(Mandatory)][string]$Source)
+
+    if (-not $Json.Trim()) { throw "$Source printed nothing" }
+    try { return ($Json | ConvertFrom-Json) } catch { throw "$Source printed something other than JSON" }
+}
+
 # The accounts `cswap list --json` lists, one login each, disabled ones included: an account held
-# out of rotation is still one its owner signs in to. Command is filled in by the caller.
+# out of rotation is still one its owner signs in to. An account with no stored login
+# (`no_credentials`) needs a sign-in too. Command is filled in by the caller.
 function ConvertFrom-CswapAccountList {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Json)
 
-    $data = $Json | ConvertFrom-Json
+    $data = ConvertFrom-SignInJson -Json $Json -Source 'cswap list --json'
     if (-not $data -or -not $data.PSObject.Properties['accounts']) {
         throw "cswap list --json printed no accounts list"
     }
@@ -42,6 +52,7 @@ function ConvertFrom-CswapAccountList {
             EndsAt        = ConvertTo-SignInInstant $account.loginExpiresAt
             RefreshFailed = ("$($account.usageStatus)" -eq 'relogin_required')
             SignedOut     = $false
+            Problem       = if ("$($account.usageStatus)" -eq 'no_credentials') { 'no stored login' } else { $null }
         }
     }
 }
@@ -50,7 +61,7 @@ function ConvertFrom-CswapAccountList {
 function ConvertFrom-ClaudeAuthStatus {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Json)
 
-    $data = $Json | ConvertFrom-Json
+    $data = ConvertFrom-SignInJson -Json $Json -Source 'claude auth status --json'
     if (-not $data -or -not $data.PSObject.Properties['loggedIn']) {
         throw "claude auth status --json printed no loggedIn field"
     }
@@ -63,14 +74,15 @@ function ConvertFrom-ClaudeAuthStatus {
 }
 
 # The folders an overlay's config-dirs files name, as ai/install.sh reads them: one absolute or
-# ~/ path a line, # starting a comment; any other line is skipped here, since install warns of it.
+# ~/ path a line, # starting a comment; any other line is skipped here, since install warns of it,
+# and so is ~/.claude itself, which the check reads anyway.
 function Get-ClaudeConfigDirFromFile {
     param(
         [AllowEmptyCollection()][string[]]$Path = @(),
         [Parameter(Mandatory)][string]$HomePath
     )
 
-    $seen = @{}
+    $seen = @{ ([IO.Path]::GetFullPath((Join-Path $HomePath '.claude')).TrimEnd('\', '/').ToLowerInvariant()) = $true }
     foreach ($file in $Path) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
         foreach ($raw in [IO.File]::ReadAllLines($file)) {
@@ -228,10 +240,22 @@ function Invoke-SignInRead {
     return (@($out) -join "`n")
 }
 
+# A login that could not be read, as a problem of its own, so the push names it rather than the
+# whole check failing on it.
+function New-SignInReadProblem {
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Why, [Parameter(Mandatory)][string]$Command)
+
+    [pscustomobject]@{
+        Email = $Name; EndsAt = $null; RefreshFailed = $false; SignedOut = $false
+        Problem = "could not read it: $Why"; Command = $Command
+    }
+}
+
 # Every login on this machine, each with the command that signs it in again here. Cswap and
 # Claude are the programs' paths, or empty when the machine lacks one. A cswap older than
 # CswapMinVersion is not read, since its accounts' fields and `cswap login` may be missing: it
-# comes back as a problem of its own, with CswapFix as its command, so the push says so.
+# comes back as a problem of its own, with CswapFix as its command, so the push says so. A read
+# that fails comes back as a problem too, and the other logins are still read.
 function Get-SignInLogin {
     param(
         [AllowEmptyString()][string]$Cswap = '',
@@ -254,37 +278,34 @@ function Get-SignInLogin {
                 Problem = "cswap too old: $shown < $CswapMinVersion, so its accounts were not read"; Command = $CswapFix
             }
         } else {
-            foreach ($account in @(ConvertFrom-CswapAccountList (Invoke-SignInRead -Program $Cswap -Arguments 'list', '--json'))) {
+            $accounts = try {
+                @(ConvertFrom-CswapAccountList (Invoke-SignInRead -Program $Cswap -Arguments 'list', '--json'))
+            } catch {
+                New-SignInReadProblem -Name 'claude-swap' -Why $_.Exception.Message -Command 'cswap list'
+            }
+            foreach ($account in @($accounts)) {
+                if ($account.PSObject.Properties['Command']) { $account; continue }
                 $emails[$account.Email.ToLowerInvariant()] = $true
                 $account | Add-Member -NotePropertyName Command -NotePropertyValue "claude-sign-in $($account.Number)" -PassThru
             }
         }
     }
     if (-not $Claude) { return }
-    $homeLogin = ConvertFrom-ClaudeAuthStatus (Invoke-SignInRead -Program $Claude -Arguments 'auth', 'status', '--json' -AllowedExit 0, 1)
-    if (-not ($homeLogin.Email -and $emails.ContainsKey($homeLogin.Email.ToLowerInvariant()))) {
-        $homeLogin | Add-Member -NotePropertyName Command -NotePropertyValue 'claude-sign-in' -PassThru
+    $read = {
+        param($dir, $name, $command)
+        try {
+            $login = ConvertFrom-ClaudeAuthStatus (Invoke-SignInRead -Program $Claude -Arguments 'auth', 'status', '--json' -ConfigDir $dir -AllowedExit 0, 1)
+            if (-not $login.Email) { $login.Email = $name }
+            $login | Add-Member -NotePropertyName Command -NotePropertyValue $command -PassThru
+        } catch {
+            New-SignInReadProblem -Name $name -Why $_.Exception.Message -Command $command
+        }
     }
+    $homeLogin = & $read '' '~/.claude' 'claude-sign-in'
+    if (-not ($homeLogin.Email -and $emails.ContainsKey($homeLogin.Email.ToLowerInvariant()))) { $homeLogin }
     foreach ($dir in $ConfigDir) {
-        $login = ConvertFrom-ClaudeAuthStatus (Invoke-SignInRead -Program $Claude -Arguments 'auth', 'status', '--json' -ConfigDir $dir -AllowedExit 0, 1)
-        $login | Add-Member -NotePropertyName Command -NotePropertyValue "claude-sign-in --config-dir `"$dir`"" -PassThru
+        & $read $dir $dir "claude-sign-in --config-dir `"$dir`""
     }
-}
-
-# Why the claude a shell finds is not Claude Code's native install, or $null when it is or there is
-# none: an older install earlier on PATH, such as npm's global one, shadows it. Found is what
-# `Get-Command claude -All` lists, in the order a shell tries them; Native is the native claude.exe.
-function Get-ClaudeShadow {
-    param(
-        [AllowEmptyCollection()][string[]]$Found = @(),
-        [Parameter(Mandatory)][string]$Native
-    )
-
-    if (-not $Found -or -not (Test-Path -LiteralPath $Native -PathType Leaf)) { return $null }
-    $first = $Found[0]
-    if ((Split-Path -Parent $first) -eq (Split-Path -Parent $Native)) { return $null }
-    $fix = if ($first -match '\\npm\\') { 'npm uninstall -g @anthropic-ai/claude-code' } else { "remove it, or put $(Split-Path -Parent $Native) ahead of it on PATH" }
-    return "claude on PATH is $first, ahead of the native $Native; $fix"
 }
 
 # The whole check. Reads the logins, and pushes the due ones when today's push is still to send,
@@ -356,6 +377,23 @@ function Invoke-SignInCheck {
     return (& $result $true)
 }
 
+# The program a shell runs for Name: the first on PATH, as Claude Code is installed through npm
+# here; else the copy in LocalBin (~\.local\bin, where uv puts cswap), which a sync's PATH may
+# lack; empty when there is none. A stray claude.exe in ~\.local\bin from Claude Code's own
+# installer can be months older than the npm one, and too old to print loginExpiresAt.
+function Find-SignInProgram {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [string]$LocalBin = (Join-Path $env:USERPROFILE '.local\bin')
+    )
+
+    $found = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { return $found.Source }
+    $local = Join-Path $LocalBin "$Name.exe"
+    if (Test-Path -LiteralPath $local -PathType Leaf) { return $local }
+    return ''
+}
+
 # Invoke-SignInCheck on this machine: its cswap and claude, the overlays' config folders and
 # alert config, ~/.agent-secrets, and the state in %LOCALAPPDATA%\dotfiles. Needs overlays.ps1.
 function Invoke-SignInCheckHere {
@@ -368,23 +406,14 @@ function Invoke-SignInCheckHere {
     . (Join-Path $PSScriptRoot 'cswap-task.ps1')
     . (Join-Path $PSScriptRoot 'tool-selection.ps1')
     $set = Get-Overlays -RepoPath $RepoPath
-    # The native installs in ~\.local\bin first, as claude-sign-in.cmd runs them: an npm claude
-    # earlier on PATH may be an older one.
-    $program = {
-        param($name)
-        $local = Join-Path $env:USERPROFILE ".local\bin\$name.exe"
-        if (Test-Path -LiteralPath $local) { return $local }
-        $found = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($found) { return $found.Source }
-        return ''
-    }
     $configFiles = @(Get-OverlaySource -Set $set -Path 'ai/claude/config-dirs') + @(Get-OverlaySource -Set $set -Path 'machines/{KEY}.config-dirs')
     $dirs = @(Get-ClaudeConfigDirFromFile -Path $configFiles -HomePath $env:USERPROFILE)
     $alertFile = @(Get-OverlaySource -Set $set -Path 'ai/claude/sign-in-alerts')
     $alert = if ($alertFile) { Read-SignInAlertConfig -Path $alertFile[0] } else { $null }
     $minVersion = ((Import-PowerShellDataFile (Join-Path $PSScriptRoot 'tools.psd1')).Tools | Where-Object { $_.Id -eq 'claude-swap' }).MinVersion
-    $logins = @(Get-SignInLogin -Cswap (& $program 'cswap') -Claude (& $program 'claude') -ConfigDir $dirs `
-        -CswapMinVersion $minVersion -CswapFix (Join-Path $RepoPath 'powershell\install-cswap-task.ps1'))
+    $fix = 'powershell -File "{0}"' -f (Join-Path $RepoPath 'powershell\install-cswap-task.ps1')
+    $logins = @(Get-SignInLogin -Cswap (Find-SignInProgram 'cswap') -Claude (Find-SignInProgram 'claude') -ConfigDir $dirs `
+        -CswapMinVersion $minVersion -CswapFix $fix)
 
     Invoke-SignInCheck -Box $env:COMPUTERNAME -Now ([DateTimeOffset]::Now) -Login $logins -AlertConfig $alert `
         -StatePath (Join-Path $env:LOCALAPPDATA 'dotfiles\sign-in-check.json') `
