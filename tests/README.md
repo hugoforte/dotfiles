@@ -48,6 +48,7 @@ testable yet:
 | `ai/skills/hf-t3-handoff/t3.mjs`'s `handoffTitles` and `matchingProject` | exported, and the script only acts when run directly | #14 |
 | `ai/skills/hf-t3-handoff/t3.mjs`'s `destination`, `readFrom` and `title` | exported, or a command that reads no server; the other computer's projects and the `--from` file are fixtures | hugoforte/dotfiles#94 |
 | `ai/skills/hf-t3-handoff/t3.mjs`'s `tokenName`, `tokenHost`, `tailscaleClis`, `tailscalePeerNames`, `doesNotResolve`, `unresolvedOrigin` and `probe` | exported; the `tailscale status --json` output and the fetch error are arguments and `fetch` is stubbed, so tailscale is never run and no request is made | hugoforte/dotfiles#58 |
+| `ai/skills/*/*.schema.json` | each is read as data: it must be JSON, and every key an object schema requires must be one of its properties | this change |
 | `powershell/native.ps1` | the command is an argument, and the verdict is the exit code | #15 |
 | `bin/md-lint.mjs`'s `markdownlintArguments` and `hasOwnConfig` | exported, and the script only acts when run directly | this change |
 | `powershell/user-path.ps1`'s `Add-PathEntry` | the PATH list is an argument; `Add-UserPathEntry` applies it and is not run | this change |
