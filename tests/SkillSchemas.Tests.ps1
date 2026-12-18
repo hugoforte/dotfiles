@@ -55,9 +55,28 @@ Describe 'skill output schemas' {
             $schema = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'ai/skills/hf-adversarial-review/review-result.schema.json') | ConvertFrom-Json
             $checks = $schema.properties.prs.items.properties.checks
             $checks.type | Should -Be 'object'
-            @($checks.required) | Should -Be @('status', 'sha')
+            @($checks.required) | Should -Be @('status', 'scope', 'sha')
             @($checks.properties.status.enum) | Should -Be @('green', 'red', 'not run')
             $checks.properties.sha.pattern | Should -Be '^[0-9a-f]{40}$'
+        }
+
+        # Step 3 runs the checks before Step 4 commits, so failing fixes may never be committed:
+        # the scope says whether sha is the pushed head, an unpushed commit, or the commit under
+        # uncommitted changes.
+        It 'says what the checked commit is: <Scope>' -ForEach @(
+            @{ Scope = 'pushed' }, @{ Scope = 'local-commit' }, @{ Scope = 'worktree' }
+        ) {
+            $RepoRoot = Split-Path -Parent $PSScriptRoot
+            $schema = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'ai/skills/hf-adversarial-review/review-result.schema.json') | ConvertFrom-Json
+            $scopeSchema = $schema.properties.prs.items.properties.checks.properties.scope
+            @($scopeSchema.enum) | Should -Be @('pushed', 'local-commit', 'worktree')
+            $scopeSchema.description | Should -Match ([regex]::Escape("${Scope}:"))
+        }
+
+        It 'and the skill''s Step 4 names each scope' {
+            $RepoRoot = Split-Path -Parent $PSScriptRoot
+            $skill = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'ai/skills/hf-adversarial-review/SKILL.md')
+            foreach ($scope in 'pushed', 'local-commit', 'worktree') { $skill | Should -Match ([regex]::Escape("``$scope``")) }
         }
     }
 

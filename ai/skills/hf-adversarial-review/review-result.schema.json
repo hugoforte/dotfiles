@@ -29,11 +29,15 @@
             "description": "Step 4's test, lint and format run, and the commit it ran on.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["status", "sha"],
+            "required": ["status", "scope", "sha"],
             "properties": {
               "status": { "enum": ["green", "red", "not run"] },
+              "scope": {
+                "description": "What sha names. pushed: the PR's head, as pushed (also when nothing needed fixing, or the checks did not run). local-commit: a commit that stayed unpushed. worktree: the commit under uncommitted changes, which the checks ran with.",
+                "enum": ["pushed", "local-commit", "worktree"]
+              },
               "sha": {
-                "description": "The full SHA the checks ran on: the PR's head when the fixes were pushed, else the local commit that stayed unpushed, which differs from head. With status not run, the PR's head.",
+                "description": "The full SHA of the commit the scope names.",
                 "type": "string",
                 "pattern": "^[0-9a-f]{40}$"
               }

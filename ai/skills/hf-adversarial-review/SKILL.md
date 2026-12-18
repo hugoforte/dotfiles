@@ -88,7 +88,7 @@ Per PR, in its own checkout:
 
 5. Push once, after that PR's fixes are all in and green: `git push`. Only ever a plain push — the branch is under review and its history is public.
 
-Two attempts at a green build is the limit on any one PR. Past that, leave it unpushed, carry on with the other PRs, and report what failed and where you stopped.
+Two attempts at a green build is the limit on any one PR. Past that, leave it unpushed, carry on with the other PRs, and report what failed and where you stopped. Failing fixes need no commit: say where the last checks ran, as `pushed` (the PR's head), `local-commit` (a commit left unpushed) or `worktree` (uncommitted changes on a commit), with that commit's SHA.
 
 ## Step 5: Hand back
 
@@ -110,4 +110,4 @@ A parent that hands this review to a child thread in T3 Code gets the hand-back 
 2. When the child wakes the parent, send the child `t3_thread_send` with `outputSchema` set to that schema, asking for the review result.
 3. Read it with `t3_thread_wait` and `untilOutput: true`: the result is its `output`.
 
-The child answers that send with Step 5 as data: per PR its head on GitHub, its checks with the commit they ran on (the head once pushed; the local commit when Step 4 left the fixes unpushed), every finding fixed or dropped with its reason, and its follow-ups. A run that stopped early says so in `status` and `reason`.
+The child answers that send with Step 5 as data: per PR its head on GitHub, its checks with where they ran (Step 4's `pushed`, `local-commit` or `worktree`, and that commit's SHA), every finding fixed or dropped with its reason, and its follow-ups. A run that stopped early says so in `status` and `reason`.
