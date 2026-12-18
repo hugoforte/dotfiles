@@ -138,6 +138,13 @@ check > /dev/null
 assert_eq "an account with no stored login is due; an expired token alone is not" \
     "MACBOOK: one@example.com, no stored login. Run: cswap login 1" "$(cat "$work/curl-body")"
 
+reset
+printf '{"accounts":[{"number":1,"email":"one@example.com","usageStatus":"ok","loginExpiresAt":"unknown"},{"number":2,"email":"two@example.com","usageStatus":"ok","loginExpiresAt":"2026-12-20T09:00:00Z"}]}\n' > "$work/list.json"
+check > /dev/null
+assert_eq "an end date that does not parse is due on its own; the other accounts still count" \
+"MACBOOK: one@example.com, unreadable end date. Run: cswap login 1
+MACBOOK: two@example.com, ends 2026-12-20 (in 2 days). Run: cswap login 2" "$(cat "$work/curl-body")"
+
 # The days count in the Mac's own zone: 23:30 UTC on the 23rd is the 24th at 00:30 in CET.
 reset
 printf '{"accounts":[{"number":1,"email":"one@example.com","usageStatus":"ok","loginExpiresAt":"2026-12-23T23:30:00Z"},{"number":2,"email":"two@example.com","usageStatus":"ok","loginExpiresAt":"2026-12-23T22:30:00Z"}]}\n' > "$work/list.json"
@@ -163,6 +170,19 @@ assert_eq "~/.claude once, each named folder once, and a folder not signed in by
 MACBOOK: ~/.claude-extra, not signed in. Run: CLAUDE_CONFIG_DIR=~/.claude-extra claude auth login
 MACBOOK: other@example.com, ends 2026-12-21 (in 3 days). Run: CLAUDE_CONFIG_DIR='$work/other dir' claude auth login" "$(cat "$work/curl-body")"
 rm -f "$overlay/ai/claude/config-dirs" "$overlay/machines/MACBOOK.config-dirs"
+
+reset
+mkdir -p "$work/it's here"
+printf '{"loggedIn":false}\n' > "$work/it's here/status.json"
+printf '%s\n' "$work/it's here" > "$overlay/ai/claude/config-dirs"
+printf '{"loggedIn":true,"email":"me@example.com","loginExpiresAt":"2027-01-10T12:00:00Z"}\n' > "$work/home-status.json"
+check > /dev/null
+line="$(cat "$work/curl-body")"
+assert_eq "a folder with an apostrophe gets a command that quotes it" \
+    "MACBOOK: '$work/it'\\''s here', not signed in. Run: CLAUDE_CONFIG_DIR='$work/it'\\''s here' claude auth login" "$line"
+assert_eq "and the command parses as one folder" "$work/it's here" \
+    "$(sh -c "eval \"set -- \${1#*Run: CLAUDE_CONFIG_DIR=}\"; printf '%s' \"\$1\"" _ "$line")"
+rm -f "$overlay/ai/claude/config-dirs"
 
 # --- An old cswap -------------------------------------------------------------------------------
 
@@ -245,6 +265,10 @@ reset
 : > "$work/list.json"
 out="$(check)"
 assert_eq "so is cswap output that is empty" "y" "$(says "$out" "sign-in claude-swap: could not read it: cswap list --json printed nothing")"
+reset
+printf '  \n\t\n' > "$work/list.json"
+out="$(check)"
+assert_eq "or white space alone" "y" "$(says "$out" "sign-in claude-swap: could not read it: cswap list --json printed nothing")"
 printf '{"accounts":[]}\n' > "$work/list.json"
 
 reset

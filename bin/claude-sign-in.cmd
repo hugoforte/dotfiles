@@ -9,12 +9,14 @@ rem   claude-sign-in --config-dir <folder>  the login in another Claude config f
 rem
 rem claude is the one a shell finds first on PATH (Claude Code is installed through npm here);
 rem ~\.local\bin, where uv puts cswap, comes last, for a PATH that lacks it. Every InPrivate window
-rem shares one session until the last one closes, so close them between two sign-ins.
+rem shares one session until the last one closes, so close them between two sign-ins. A
+rem CLAUDE_CONFIG_DIR the shell has set is cleared for ~/.claude and cswap, as the check reads them.
 setlocal
 set "USAGE="
 set "BROWSER=%~dp0open-inprivate.cmd"
 set "PATH=%PATH%;%USERPROFILE%\.local\bin"
 if "%~1"=="" (
+    set "CLAUDE_CONFIG_DIR="
     call claude auth login
 ) else if /i "%~1"=="--config-dir" (
     if "%~2"=="" (
@@ -25,6 +27,7 @@ if "%~1"=="" (
         call claude auth login
     )
 ) else (
+    set "CLAUDE_CONFIG_DIR="
     call cswap login %1 --browser
 )
 if defined USAGE exit /b 2

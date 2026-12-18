@@ -48,17 +48,21 @@ trap 'rm -rf "$work"' EXIT INT TERM
 LOGINS="$work/logins"
 : > "$LOGINS"
 
-# shown <path>: a path as a command line gives it, ~/ for one under the home folder.
+# shown <path>: a path as a command line gives it, ~/ for one under the home folder, else in
+# single quotes, each ' in it written '\''.
 shown() {
     case "$1" in
         "$HOME"/*) short="~/${1#"$HOME"/}" ;;
         *) short="$1" ;;
     esac
     case "$short" in
-        *[!A-Za-z0-9._/~-]*) printf "'%s'\n" "$1" ;;
+        *[!A-Za-z0-9._/~-]*) printf "'%s'\n" "$(printf '%s' "$1" | sed 's/'\''/&\\&&/g')" ;;
         *) printf '%s\n' "$short" ;;
     esac
 }
+
+# blank <text>: whether text holds nothing but white space.
+blank() { [ -z "$(printf '%s' "$1" | tr -d '[:space:]')" ]; }
 
 # program <name>: the copy in ~/.local/bin, where uv and Claude Code's installer put theirs, else
 # the one on PATH; nothing when there is none. A LaunchAgent's PATH lacks ~/.local/bin.
@@ -103,7 +107,7 @@ if [ -n "$CSWAP" ]; then
         rc=$?
         if [ "$rc" -ne 0 ]; then
             unread claude-swap "cswap list --json exited $rc" "cswap list" >> "$LOGINS"
-        elif [ -z "$list" ]; then
+        elif blank "$list"; then
             unread claude-swap "cswap list --json printed nothing" "cswap list" >> "$LOGINS"
         elif accounts="$(printf '%s\n' "$list" | jq -c '(.accounts // error("no accounts"))[]
                 | {email: (.email // ""), ends: .loginExpiresAt, failed: (.usageStatus == "relogin_required"),
@@ -128,7 +132,7 @@ claude_login() {
     rc=$?
     if [ "$rc" -gt 1 ]; then
         unread "$2" "claude auth status --json exited $rc" "$3"
-    elif [ -z "$out" ]; then
+    elif blank "$out"; then
         unread "$2" "claude auth status --json printed nothing" "$3"
     elif ! printf '%s\n' "$out" | jq -c --arg n "$2" --arg c "$3" 'if has("loggedIn") | not then error("no loggedIn field") else . end
             | {email: (if (.email // "") == "" then $n else .email end), ends: .loginExpiresAt, signedOut: (.loggedIn != true), command: $c}' 2> /dev/null; then
@@ -185,13 +189,17 @@ jq -rs --argjson now "$NOW" --argjson warn "$WARN_DAYS" '
        elif $l.signedOut then [1, "not signed in"]
        elif $l.failed then [1, "refresh failed"]
        elif $l.ends == null then [0, "no end date"]
-       else ($l.ends | instant) as $e | (($e | daynum) - ($now | daynum)) as $d
-            | if $e <= $now then [1, "ended " + ($e | day)]
-              elif $d > $warn then [0, "ends " + ($e | day)]
-              else [1, "ends " + ($e | day) + " (" + (if $d == 0 then "today" elif $d == 1 then "tomorrow" else "in \($d) days" end) + ")"]
+       else ($l.ends | try instant catch null) as $e
+            | if $e == null then [1, "unreadable end date"]
+              else (($e | daynum) - ($now | daynum)) as $d
+                | if $e <= $now then [1, "ended " + ($e | day)]
+                  elif $d > $warn then [0, "ends " + ($e | day)]
+                  else [1, "ends " + ($e | day) + " (" + (if $d == 0 then "today" elif $d == 1 then "tomorrow" else "in \($d) days" end) + ")"]
+                  end
               end
        end) as [$due, $reason]
-    | [$due, $l.email, $reason, $l.command] | @tsv' "$LOGINS" > "$REPORT" || die "could not read the logins"
+    | [$due, $l.email, $reason, $l.command] | map(tostring | gsub("[\t\r\n]"; " ")) | join("\t")' "$LOGINS" > "$REPORT" ||
+    die "could not read the logins"
 
 awk -F '\t' '{ print "sign-in " $2 ": " $3 }' "$REPORT"
 

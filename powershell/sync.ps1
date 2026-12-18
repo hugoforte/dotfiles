@@ -215,10 +215,15 @@ try {
     # Skill secrets: only on machines whose machine.local.psd1 declares SearchRoots
     $secretsExit = 0
     if (Test-SkillSecretsOptIn -LocalPath (Join-Path $repoRoot "ai\secrets\machine.local.psd1")) {
-        $secretsResult = & (Join-Path $PSScriptRoot "deploy-secrets.ps1") -Quiet -PassThru
-        $secretsExit = $LASTEXITCODE
-        Write-ResultLog $secretsResult
-        if ($secretsExit -ne 0) { Write-Log "deploy-secrets.ps1 exited $secretsExit" }
+        try {
+            $secretsResult = & (Join-Path $PSScriptRoot "deploy-secrets.ps1") -Quiet -PassThru
+            $secretsExit = $LASTEXITCODE
+            Write-ResultLog $secretsResult
+            if ($secretsExit -ne 0) { Write-Log "deploy-secrets.ps1 exited $secretsExit" }
+        } catch {
+            Write-Log "deploy-secrets.ps1 failed: $($_.Exception.Message)"
+            $secretsExit = 1
+        }
     } else {
         Write-Log "deploy-secrets.ps1 skipped (no SearchRoots in ai/secrets/machine.local.psd1)"
     }

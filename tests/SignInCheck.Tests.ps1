@@ -24,6 +24,14 @@ BeforeAll {
     }
 
     $script:token = 'tk_' + ('a' * 29)
+
+    # Tests set and clear CLAUDE_CONFIG_DIR; the shell that ran them gets its own back.
+    $script:savedClaudeConfigDir = $env:CLAUDE_CONFIG_DIR
+}
+
+AfterAll {
+    if ($null -eq $script:savedClaudeConfigDir) { Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
+    else { $env:CLAUDE_CONFIG_DIR = $script:savedClaudeConfigDir }
 }
 
 Describe 'ConvertFrom-CswapAccountList' {
@@ -62,6 +70,18 @@ Describe 'ConvertFrom-CswapAccountList' {
         $accounts[1].Problem | Should -BeNullOrEmpty
     }
 
+    It 'gives an end date that does not parse to its account alone' {
+        $json = '{"accounts":[{"number":1,"email":"one@example.com","usageStatus":"ok","loginExpiresAt":"2027-01-10T13:33:16Z"},' +
+            '{"number":2,"email":"two@example.com","usageStatus":"ok","loginExpiresAt":"unknown"},{"number":3,"email":"three@example.com","usageStatus":"ok"}]}'
+
+        $accounts = @(ConvertFrom-CswapAccountList $json)
+
+        $accounts.Email | Should -Be @('one@example.com', 'two@example.com', 'three@example.com')
+        $accounts[1].Problem | Should -Be 'unreadable end date'
+        $accounts[0].Problem | Should -BeNullOrEmpty
+        $accounts[0].EndsAt | Should -Not -BeNullOrEmpty
+    }
+
     It 'refuses output with no accounts list' {
         { ConvertFrom-CswapAccountList '{"error":"x"}' } | Should -Throw '*no accounts list*'
     }
@@ -92,6 +112,13 @@ Describe 'ConvertFrom-ClaudeAuthStatus' {
 
     It 'refuses empty output' {
         { ConvertFrom-ClaudeAuthStatus '' } | Should -Throw 'claude auth status --json printed nothing'
+    }
+
+    It 'keeps the login when its end date does not parse, as a problem' {
+        $login = ConvertFrom-ClaudeAuthStatus '{"loggedIn":true,"email":"me@example.com","loginExpiresAt":"soon"}'
+
+        $login.Email | Should -Be 'me@example.com'
+        $login.Problem | Should -Be 'unreadable end date'
     }
 }
 
@@ -148,6 +175,13 @@ Describe 'Get-ClaudeConfigDirFromFile' {
         [IO.File]::WriteAllText($file, "~/.claude`nC:\Users\ME\.claude\`n~/.claude-extra`n")
 
         Get-ClaudeConfigDirFromFile -Path $file -HomePath 'C:\Users\me' | Should -Be 'C:\Users\me\.claude-extra'
+    }
+
+    It 'reads Git Bash''s /c/ form, as ai/install.sh does there, and still skips other rooted forms' {
+        $file = Join-Path (New-WorkDir) 'config-dirs'
+        [IO.File]::WriteAllText($file, "/c/Work/.claude-work`nC:/Other/.claude-other`n/home/x/.claude-y`n/d/Work/.claude-work`n")
+
+        Get-ClaudeConfigDirFromFile -Path $file -HomePath 'C:\Users\me' | Should -Be @('C:\Work\.claude-work', 'C:\Other\.claude-other', 'D:\Work\.claude-work')
     }
 }
 
@@ -409,13 +443,24 @@ Describe 'Get-SignInLogin' {
         try {
             $logins = @(Get-SignInLogin -Claude (Join-Path $dir 'claude.cmd') -ConfigDir $extra)
             $after = $env:CLAUDE_CONFIG_DIR
-        } finally { Remove-Item Env:CLAUDE_CONFIG_DIR }
+        } finally { Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
 
         $logins.Email | Should -Be @('me@example.com', $extra)
         $logins[0].Command | Should -Be 'claude-sign-in'
         $logins[1].SignedOut | Should -BeTrue
         $logins[1].Command | Should -Be "claude-sign-in --config-dir `"$extra`""
         $after | Should -Be 'C:\left\alone'
+    }
+
+    It 'gives a cswap whose --version fails as a problem with its fix, and still reads ~/.claude' {
+        New-Stubs -Dir $dir -List '' -HomeStatus '{"loggedIn":true,"email":"me@example.com"}'
+        Set-Content -LiteralPath (Join-Path $dir 'cswap.cmd') -Encoding Ascii -Value "@echo off`r`nexit /b 4"
+
+        $logins = @(Get-SignInLogin -Cswap (Join-Path $dir 'cswap.cmd') -Claude (Join-Path $dir 'claude.cmd') -CswapMinVersion '1.7.0' -CswapFix 'fix-it')
+
+        $logins.Email | Should -Be @('claude-swap', 'me@example.com')
+        $logins[0].Problem | Should -BeLike 'could not read it: *cswap.cmd --version exited 4'
+        $logins[0].Command | Should -Be 'fix-it'
     }
 
     It 'gives a cswap it could not read as a problem naming the command, and still reads the rest' {
@@ -494,7 +539,7 @@ Describe 'claude-sign-in.cmd' {
         $pathStubs = Join-Path $TestDrive 'sign-in-path'
         New-Item -ItemType Directory -Force $localStubs, $pathStubs | Out-Null
         Set-Content -LiteralPath (Join-Path $pathStubs 'claude.cmd') -Encoding Ascii -Value "@echo off`r`necho claude %*^|%BROWSER%^|%CLAUDE_CONFIG_DIR%"
-        Set-Content -LiteralPath (Join-Path $pathStubs 'cswap.cmd') -Encoding Ascii -Value "@echo off`r`necho cswap %*^|%BROWSER%`r`nexit /b 3"
+        Set-Content -LiteralPath (Join-Path $pathStubs 'cswap.cmd') -Encoding Ascii -Value "@echo off`r`necho cswap %*^|%BROWSER%^|%CLAUDE_CONFIG_DIR%`r`nexit /b 3"
         Set-Content -LiteralPath (Join-Path $localStubs 'claude.cmd') -Encoding Ascii -Value "@echo off`r`necho the stray claude"
         Set-Content -LiteralPath (Join-Path $localStubs 'cswap.cmd') -Encoding Ascii -Value "@echo off`r`necho local cswap %*"
         $inPrivate = Join-Path $repo 'bin\open-inprivate.cmd'
@@ -503,19 +548,20 @@ Describe 'claude-sign-in.cmd' {
         # The exit code decides, not stderr: under ErrorActionPreference Stop, as -CI runs, 5.1
         # turns the usage line the command writes there into a terminating error.
         function Invoke-SignIn {
-            param([string]$Path = "$pathStubs;$sys32", [string[]]$Arguments = @())
+            param([string]$Path = "$pathStubs;$sys32", [string[]]$Arguments = @(), [string]$CallerConfigDir = '')
             $ErrorActionPreference = 'Continue'
             $savedHome = $env:USERPROFILE
             $savedPath = $env:PATH
             $env:USERPROFILE = $fixtureHome
             $env:PATH = $Path
-            Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+            if ($CallerConfigDir) { $env:CLAUDE_CONFIG_DIR = $CallerConfigDir } else { Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
             try {
                 $out = & $command @Arguments 2>&1 | ForEach-Object { "$_" }
                 [pscustomobject]@{ Out = ($out -join "`n"); Exit = $LASTEXITCODE }
             } finally {
                 $env:USERPROFILE = $savedHome
                 $env:PATH = $savedPath
+                Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
             }
         }
     }
@@ -540,8 +586,13 @@ Describe 'claude-sign-in.cmd' {
     It 'signs a cswap account in through --browser, passing its exit on' {
         $run = Invoke-SignIn -Arguments 2
 
-        $run.Out | Should -Be "cswap login 2 --browser|$inPrivate"
+        $run.Out | Should -Be "cswap login 2 --browser|$inPrivate|"
         $run.Exit | Should -Be 3
+    }
+
+    It 'signs ~/.claude and cswap accounts in whatever CLAUDE_CONFIG_DIR the shell has set, as the check reads them' {
+        (Invoke-SignIn -CallerConfigDir 'C:\route').Out | Should -Be "claude auth login|$inPrivate|"
+        (Invoke-SignIn -CallerConfigDir 'C:\route' -Arguments 2).Out | Should -Be "cswap login 2 --browser|$inPrivate|"
     }
 
     It 'signs another config folder in, a space in its path included' {
@@ -561,12 +612,12 @@ Describe 'claude-sign-in.cmd' {
         $env:USERPROFILE = $fixtureHome
         $env:PATH = "$pathStubs;$sys32"
         try {
-            $out = cmd.exe /d /v:on /c "call `"$command`" --config-dir C:\x >nul & if defined BROWSER (echo BROWSER leaked) else (echo BROWSER clean) & if defined CLAUDE_CONFIG_DIR (echo CLAUDE_CONFIG_DIR leaked) else (echo CLAUDE_CONFIG_DIR clean) & echo !PATH!"
+            $out = cmd.exe /d /v:on /c "set `"BROWSER=caller-browser`" & set `"CLAUDE_CONFIG_DIR=C:\caller`" & call `"$command`" --config-dir C:\x >nul & call `"$command`" 2 >nul & echo !BROWSER!^|!CLAUDE_CONFIG_DIR!^|!PATH!"
         } finally {
             $env:USERPROFILE = $savedHome
             $env:PATH = $savedPath
         }
 
-        $out | Should -Be @('BROWSER clean', 'CLAUDE_CONFIG_DIR clean', "$pathStubs;$sys32")
+        $out | Should -Be "caller-browser|C:\caller|$pathStubs;$sys32"
     }
 }

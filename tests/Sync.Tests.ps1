@@ -153,7 +153,7 @@ static class Program {
     }
 
     It 'still runs the sign-in check when the secrets step fails, and a check that throws fails the sync' {
-        $dotfilesPusher = Join-Path $TestDrive 'dotfiles-pusher'
+        $script:dotfilesPusher = Join-Path $TestDrive 'dotfiles-pusher'
         Invoke-Git clone -q (Join-Path $TestDrive 'dotfiles.git') $dotfilesPusher
         Set-Content -LiteralPath (Join-Path $dotfilesPusher 'powershell\deploy-secrets.ps1') -Value '[pscustomobject]@{ Ok = 0 }; exit 3'
         Set-Content -LiteralPath (Join-Path $dotfilesPusher 'powershell\sign-in-check.ps1') -Value 'function Invoke-SignInCheckHere { param($RepoPath) throw "no overlays file" }'
@@ -167,5 +167,19 @@ static class Program {
         $failed.Log | Should -Match 'deploy-secrets\.ps1 exited 3'
         $failed.Log | Should -Match 'sign-in check failed: no overlays file'
         $failed.Log | Should -Not -Match 'sync done'
+    }
+
+    It 'still runs the sign-in check when the secrets step throws, and fails the sync' {
+        Set-Content -LiteralPath (Join-Path $dotfilesPusher 'powershell\deploy-secrets.ps1') -Value 'throw "cannot write the secrets folder"'
+        Set-Content -LiteralPath (Join-Path $dotfilesPusher 'powershell\sign-in-check.ps1') -Value 'function Invoke-SignInCheckHere { param($RepoPath) [pscustomobject]@{ Lines = @("sign-in after a throw") } }'
+        Save-Commit $dotfilesPusher 'a secrets step that throws'
+        Invoke-Git -C $dotfilesPusher push -q origin HEAD
+
+        $thrown = Invoke-Sync
+
+        $thrown.Exit | Should -Be 1 -Because ($thrown.Output -join "`n")
+        $thrown.Log | Should -Match 'deploy-secrets\.ps1 failed: cannot write the secrets folder'
+        $thrown.Log | Should -Match 'sign-in after a throw'
+        $thrown.Log | Should -Not -Match 'sync done'
     }
 }

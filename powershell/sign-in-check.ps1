@@ -46,15 +46,24 @@ function ConvertFrom-CswapAccountList {
         throw "cswap list --json printed no accounts list"
     }
     foreach ($account in @($data.accounts)) {
+        $ends = Read-SignInEnd $account.loginExpiresAt
         [pscustomobject]@{
             Number        = [int]$account.number
             Email         = "$($account.email)"
-            EndsAt        = ConvertTo-SignInInstant $account.loginExpiresAt
+            EndsAt        = $ends.At
             RefreshFailed = ("$($account.usageStatus)" -eq 'relogin_required')
             SignedOut     = $false
-            Problem       = if ("$($account.usageStatus)" -eq 'no_credentials') { 'no stored login' } else { $null }
+            Problem       = if ("$($account.usageStatus)" -eq 'no_credentials') { 'no stored login' } else { $ends.Problem }
         }
     }
+}
+
+# An end date as { At; Problem }: one that does not parse is a problem of that login alone.
+function Read-SignInEnd {
+    param([AllowNull()]$Value)
+
+    try { [pscustomobject]@{ At = (ConvertTo-SignInInstant $Value); Problem = $null } }
+    catch { [pscustomobject]@{ At = $null; Problem = 'unreadable end date' } }
 }
 
 # The login one Claude config folder holds, from `claude auth status --json`.
@@ -65,11 +74,13 @@ function ConvertFrom-ClaudeAuthStatus {
     if (-not $data -or -not $data.PSObject.Properties['loggedIn']) {
         throw "claude auth status --json printed no loggedIn field"
     }
+    $ends = Read-SignInEnd $data.loginExpiresAt
     [pscustomobject]@{
         Email         = "$($data.email)"
-        EndsAt        = ConvertTo-SignInInstant $data.loginExpiresAt
+        EndsAt        = $ends.At
         RefreshFailed = $false
         SignedOut     = ($data.loggedIn -ne $true)
+        Problem       = $ends.Problem
     }
 }
 
@@ -89,6 +100,8 @@ function Get-ClaudeConfigDirFromFile {
             $line = ($raw -replace '\s+#.*$', '').Trim()
             if (-not $line -or $line.StartsWith('#')) { continue }
             if ($line -match '^~[\\/]') { $line = Join-Path $HomePath $line.Substring(2) }
+            # Git Bash's /c/... form, which ai/install.sh takes there.
+            if ($line -match '^/([A-Za-z])(/.*)?$') { $line = "$($Matches[1].ToUpperInvariant()):$(if ($Matches[2]) { $Matches[2] } else { '/' })" }
             if (-not [IO.Path]::IsPathRooted($line) -or $line -match '^[\\/][^\\/]') { continue }
             $full = [IO.Path]::GetFullPath($line).TrimEnd('\', '/')
             if (-not $seen.ContainsKey($full.ToLowerInvariant())) {
@@ -268,10 +281,14 @@ function Get-SignInLogin {
     $emails = @{}
     if ($Cswap) {
         $version = $null
+        $versionProblem = $null
         if ($CswapMinVersion) {
-            $version = Get-CswapVersion -VersionOutput (Invoke-SignInRead -Program $Cswap -Arguments '--version' -AllowedExit 0, 1, 2)
+            try { $version = Get-CswapVersion -VersionOutput (Invoke-SignInRead -Program $Cswap -Arguments '--version' -AllowedExit 0, 1, 2) }
+            catch { $versionProblem = $_.Exception.Message }
         }
-        if ($CswapMinVersion -and -not (Test-UvToolCurrent -Installed $version -MinVersion $CswapMinVersion)) {
+        if ($versionProblem) {
+            New-SignInReadProblem -Name 'claude-swap' -Why $versionProblem -Command $CswapFix
+        } elseif ($CswapMinVersion -and -not (Test-UvToolCurrent -Installed $version -MinVersion $CswapMinVersion)) {
             $shown = if ($version) { $version } else { 'of unknown version' }
             [pscustomobject]@{
                 Email = 'claude-swap'; EndsAt = $null; RefreshFailed = $false; SignedOut = $false
