@@ -32,11 +32,21 @@ function Get-UserPathKeep {
     return @(Get-ManagedUserPathEntries -RepoPath $RepoPath -UserProfile $UserProfile) + (Join-Path $UserProfile '.dotnet\tools')
 }
 
-# An entry as Windows resolves it, for comparison: %VAR% references expanded, forward slashes
-# turned back, a trailing backslash ignored. Compare the results case-insensitively.
+# An entry as Windows resolves it, for comparison: surrounding quotes dropped (cmd.exe reads a
+# quoted entry), %VAR% references expanded, forward slashes turned back, a trailing backslash
+# ignored but a drive root's. Compare the results case-insensitively.
 function ConvertTo-PathKey {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Entry)
-    return [Environment]::ExpandEnvironmentVariables($Entry.Trim()).Replace('/', '\').TrimEnd('\')
+    $key = [Environment]::ExpandEnvironmentVariables($Entry.Trim().Trim('"').Trim()).Replace('/', '\').TrimEnd('\')
+    if ($key -match '^[A-Za-z]:$') { $key += '\' }
+    return $key
+}
+
+# The root of a full path key: 'C:\' or '\\server\share'.
+function Get-PathKeyRoot {
+    param([Parameter(Mandatory)][string]$Key)
+    if ($Key -match '^([A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') { return $Matches[1] }
+    return $null
 }
 
 # The PATH list with $Entry on the end, or $null when it is already there. Entries compare as
@@ -63,10 +73,13 @@ function Test-PathUnder {
 #
 #   NotAbsolute  not a full path, such as '/tmp\.dotnet\tools' or the drive-relative
 #                'D:Temp\x': Windows resolves those against the current directory or drive
-#   Scratch      in a temp or agent scratch directory: under one of $ScratchRoots, in a top-level
-#                Temp or tmp folder of a drive, or under a folder named 'scratchpad'
-#   Missing      the directory does not exist, as $Exists says; one it cannot look at, because
-#                access is denied or $Exists throws, is kept
+#   Scratch      in a temp or agent scratch directory: under one of $ScratchRoots (where agents'
+#                scratchpads live), or in a top-level Temp or tmp folder of a drive
+#   Missing      the directory does not exist, as $Exists says. Kept instead: a folder it cannot
+#                look at (access denied, or $Exists throws), one whose drive or share is not
+#                there (an unplugged disk, a drive mapped only in another session), and one under
+#                $KeepMissingUnder, where installers put a per-user bin folder on PATH before they
+#                create it (%USERPROFILE%\go\bin)
 #   Duplicate    resolves to an entry kept earlier in the list
 #
 # An entry in $Keep is never removed but as a duplicate, so a directory dotfiles manages stays even
@@ -78,11 +91,14 @@ function Get-PathPrunePlan {
         [AllowEmptyString()][AllowNull()][string]$PathList,
         [string[]]$ScratchRoots = @(),
         [string[]]$Keep = @(),
+        [string[]]$KeepMissingUnder = @(),
         # -ErrorAction Stop: Test-Path says $false for a folder it may not read, which is not missing.
         [scriptblock]$Exists = { param($Path) Test-Path -LiteralPath $Path -PathType Container -ErrorAction Stop }
     )
     $scratchKeys = @($ScratchRoots | Where-Object { $_ } | ForEach-Object { ConvertTo-PathKey $_ })
     $keepKeys = @($Keep | Where-Object { $_ } | ForEach-Object { ConvertTo-PathKey $_ })
+    $keepMissingKeys = @($KeepMissingUnder | Where-Object { $_ } | ForEach-Object { ConvertTo-PathKey $_ })
+    $test = { param($Path) try { [bool](& $Exists $Path) } catch { $true } }
     $seen = @{}
     $kept = New-Object System.Collections.Generic.List[string]
     $removed = New-Object System.Collections.Generic.List[object]
@@ -96,12 +112,12 @@ function Get-PathPrunePlan {
             $reason = $null
         } elseif ($key -notmatch '^([A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') {
             $reason = 'NotAbsolute'
-        } elseif (($key -match '^[A-Za-z]:\\(temp|tmp)(\\|$)') -or ($key -match '\\scratchpad(\\|$)') -or
+        } elseif (($key -match '^[A-Za-z]:\\(temp|tmp)(\\|$)') -or
                   @($scratchKeys | Where-Object { Test-PathUnder -Path $key -Root $_ }).Count -gt 0) {
             $reason = 'Scratch'
-        } else {
-            try { $found = [bool](& $Exists $key) } catch { $found = $true }
-            if (-not $found) { $reason = 'Missing' }
+        } elseif (-not (& $test $key) -and (& $test (Get-PathKeyRoot $key)) -and
+                  @($keepMissingKeys | Where-Object { Test-PathUnder -Path $key -Root $_ }).Count -eq 0) {
+            $reason = 'Missing'
         }
 
         if ($reason) {
@@ -119,8 +135,23 @@ function Get-PathPrunePlan {
     }
 }
 
-# The temp directories of this user and machine. A root that is a whole drive, or that holds the
-# user profile, is left out, so a TEMP set somewhere odd cannot sweep up real entries.
+# The candidates that are temp directories: a folder named Temp or tmp on the way down, and no
+# protected folder (the profile, AppData, Program Files, Windows) at or below it. So a TEMP set
+# somewhere odd, such as %LOCALAPPDATA% itself or D:\Data, cannot sweep up real entries.
+function Select-ScratchRoots {
+    param(
+        [string[]]$Candidates = @(),
+        [string[]]$Protected = @()
+    )
+    $protectedKeys = @($Protected | Where-Object { $_ } | ForEach-Object { ConvertTo-PathKey $_ })
+    return @($Candidates | Where-Object { $_ } | ForEach-Object { ConvertTo-PathKey $_ } | Sort-Object -Unique | Where-Object {
+            $root = $_
+            ($root -split '\\' | Where-Object { $_ -in 'temp', 'tmp' }) -and
+            @($protectedKeys | Where-Object { Test-PathUnder -Path $_ -Root $root }).Count -eq 0
+        })
+}
+
+# The temp directories of this user and machine, as Select-ScratchRoots keeps them.
 function Get-ScratchRoots {
     $roots = New-Object System.Collections.Generic.List[string]
     foreach ($hive in @(
@@ -140,10 +171,8 @@ function Get-ScratchRoots {
     foreach ($value in @($env:TEMP, $env:TMP, (Join-Path $env:LOCALAPPDATA 'Temp'))) {
         if ($value) { $roots.Add($value) }
     }
-    $profileKey = ConvertTo-PathKey $env:USERPROFILE
-    return @($roots | ForEach-Object { ConvertTo-PathKey $_ } | Sort-Object -Unique | Where-Object {
-            $_ -notmatch '^[A-Za-z]:$' -and -not (Test-PathUnder -Path $profileKey -Root $_)
-        })
+    return Select-ScratchRoots -Candidates $roots.ToArray() -Protected @(
+        $env:USERPROFILE, $env:LOCALAPPDATA, $env:APPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:SystemRoot)
 }
 
 # The stored user PATH, %VAR% references unexpanded, and its registry kind.
@@ -208,17 +237,41 @@ function Save-UserPathBackup {
     return $path
 }
 
+# The value a Save-UserPathBackup file holds. Read as UTF-8 whatever the console's code page:
+# Windows PowerShell's Get-Content would read the file as ANSI and garble a non-ASCII path.
+function Read-UserPathBackup {
+    param([Parameter(Mandatory)][string]$Path)
+    return [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+}
+
+# Puts a Save-UserPathBackup file back as the user PATH.
+function Restore-UserPathBackup {
+    param([Parameter(Mandatory)][string]$Path)
+    Set-UserPathValue -Value (Read-UserPathBackup -Path $Path)
+}
+
 # The prune of the stored user PATH: what Get-PathPrunePlan would remove, and with -Apply, the
 # removal, after the old value is saved to a file in $BackupDirectory (BackupPath in the result).
-# Without -Apply nothing is written.
+# Without -Apply nothing is written. -NoDiskCheck skips the Missing rule, which looks at every
+# entry on disk, for a caller that only counts and must stay fast while a share is offline. A
+# user PATH that changes while the plan is made, as an installer can change it, stops the prune
+# rather than lose the new entry.
 function Invoke-UserPathPrune {
     param(
         [string[]]$Keep = @(),
         [switch]$Apply,
+        [switch]$NoDiskCheck,
         [string]$BackupDirectory = (Join-Path $env:LOCALAPPDATA 'dotfiles')
     )
     $current = Get-UserPathValue
-    $plan = Get-PathPrunePlan -PathList $current.Value -ScratchRoots (Get-ScratchRoots) -Keep $Keep
+    $planArgs = @{
+        PathList         = $current.Value
+        ScratchRoots     = Get-ScratchRoots
+        Keep             = $Keep
+        KeepMissingUnder = @($env:USERPROFILE)
+    }
+    if ($NoDiskCheck) { $planArgs.Exists = { param($Path) $true } }
+    $plan = Get-PathPrunePlan @planArgs
     $result = [pscustomobject]@{
         Removed      = $plan.Removed
         LengthBefore = $current.Value.Length
@@ -227,6 +280,9 @@ function Invoke-UserPathPrune {
         BackupPath   = $null
     }
     if ($Apply -and $plan.Removed.Count -gt 0) {
+        if ((Get-UserPathValue).Value -cne $current.Value) {
+            throw "the user PATH changed while the prune was being planned; nothing was removed, run it again"
+        }
         $result.BackupPath = Save-UserPathBackup -Value $current.Value -Directory $BackupDirectory
         Set-UserPathValue -Value $plan.PathList -Kind $current.Kind
         $result.Applied = $true

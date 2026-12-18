@@ -75,14 +75,15 @@ try {
     }
 
     # bin/ and ~\.local\bin on the user PATH, so a machine set up before either was managed picks
-    # them up without setup.ps1. The prune is only reported: removing entries is setup.ps1's, on
-    # an explicit -PruneUserPath.
+    # them up without setup.ps1. The prune is only reported, without looking at each entry on disk
+    # (an offline share would stall every sync): removing entries is setup.ps1's, on an explicit
+    # -PruneUserPath.
     . (Join-Path $PSScriptRoot "user-path.ps1")
     $pathEntries = Get-ManagedUserPathEntries -RepoPath $repoRoot -UserProfile $env:USERPROFILE
     foreach ($dir in $pathEntries) {
         if ((Add-UserPathEntry -Directory $dir) -eq 'Added') { Write-Log "added $dir to the user PATH" }
     }
-    $stale = (Invoke-UserPathPrune -Keep (Get-UserPathKeep -RepoPath $repoRoot -UserProfile $env:USERPROFILE)).Removed.Count
+    $stale = (Invoke-UserPathPrune -Keep (Get-UserPathKeep -RepoPath $repoRoot -UserProfile $env:USERPROFILE) -NoDiskCheck).Removed.Count
     if ($stale -gt 0) { Write-Log "user PATH has $stale stale entries; setup.ps1 -PruneUserPath removes them" }
 
     # Overlays (see overlays.ps1): pull each overlay repo, then bring what they supply in line, so

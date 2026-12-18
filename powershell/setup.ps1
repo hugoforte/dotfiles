@@ -15,6 +15,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "managed-link.ps1")
 . (Join-Path $PSScriptRoot "overlays.ps1")
 . (Join-Path $PSScriptRoot "user-path.ps1")
+. (Join-Path $PSScriptRoot "relaunch.ps1")
 . (Join-Path $PSScriptRoot "authorized-keys.ps1")
 . (Join-Path $PSScriptRoot "aws-config.ps1")
 
@@ -138,7 +139,8 @@ if ($Check) {
 
     Write-Host ""
     if ($wrong -gt 0) {
-        Write-Host "$wrong item(s) would change. Run setup.ps1 to apply." -ForegroundColor Yellow
+        $how = if ($prune.Removed.Count -gt 0) { "setup.ps1 -PruneUserPath" } else { "setup.ps1" }
+        Write-Host "$wrong item(s) would change. Run $how to apply." -ForegroundColor Yellow
         exit 1
     }
     Write-Host "Every managed file is in place, and the user PATH is in order." -ForegroundColor Green
@@ -146,6 +148,36 @@ if ($Check) {
 }
 
 Write-Host "=== PowerShell Dotfiles Setup ===" -ForegroundColor Cyan
+Write-Host ""
+
+# --- The user PATH -----------------------------------------------------------------------------
+#
+# Before the elevation, so it is the signed-in user's PATH, with their mapped drives in sight: an
+# elevated copy can run as another account, and does not see the drives this session mapped, which
+# would make their entries look missing. The elevated copy is not asked to prune again.
+# bin/ and ~\.local\bin hold commands agents need too, so they go on PATH rather than in the profile.
+$pathRepo = Split-Path $PSScriptRoot -Parent
+$pathEntries = Get-ManagedUserPathEntries -RepoPath $pathRepo -UserProfile $env:USERPROFILE
+foreach ($dir in $pathEntries) {
+    switch (Add-UserPathEntry -Directory $dir) {
+        'AlreadyPresent' { Write-Host "[OK] $dir already on the user PATH" -ForegroundColor Green }
+        'Added'          { Write-Host "[OK] $dir added to the user PATH; open a new shell to pick it up" -ForegroundColor Green }
+    }
+}
+
+# Entries in temp and agent scratch directories, or that point nowhere; see user-path.ps1.
+$prune = Invoke-UserPathPrune -Keep (Get-UserPathKeep -RepoPath $pathRepo -UserProfile $env:USERPROFILE) -Apply:$PruneUserPath
+if ($prune.Removed.Count -eq 0) {
+    Write-Host "[OK] user PATH has no stale entries" -ForegroundColor Green
+} elseif ($prune.Applied) {
+    Write-Host "[OK] user PATH: removed $($prune.Removed.Count) stale entries, $($prune.LengthBefore) -> $($prune.LengthAfter) characters:" -ForegroundColor Green
+    foreach ($item in $prune.Removed) { Write-Host "     $($item.Reason): $($item.Entry)" -ForegroundColor DarkGray }
+    Write-Host "     the old user PATH is saved in $($prune.BackupPath)" -ForegroundColor Yellow
+} else {
+    Write-Host "[!!] user PATH: $($prune.Removed.Count) stale entries, $($prune.LengthBefore) -> $($prune.LengthAfter) characters without them (dry run):" -ForegroundColor Yellow
+    foreach ($item in $prune.Removed) { Write-Host "     $($item.Reason): $($item.Entry)" -ForegroundColor DarkGray }
+    Write-Host "     run setup.ps1 -PruneUserPath to remove them" -ForegroundColor Yellow
+}
 Write-Host ""
 
 # Elevation is NOT for the symlinks. The managed-link module uses `cmd /c mklink`, which honours
@@ -161,15 +193,9 @@ if (-not $isAdmin) {
     
     # Relaunch script as Administrator
     $scriptPath = $PSCommandPath
-    # A switch goes over bare: "-Name True" would hand "True" to the first positional parameter.
-    $args = $PSBoundParameters.GetEnumerator() | ForEach-Object {
-        if ($_.Value -is [switch]) {
-            if ($_.Value.IsPresent) { "-$($_.Key)" }
-        } else {
-            "-$($_.Key)", "'$($_.Value -replace "'", "''")'"
-        }
-    }
-    Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit -Command & { cd '$($PWD.Path)'; & '$scriptPath' $($args -join ' ') }" -Verb RunAs
+    # The user PATH is done above, as this user, so the elevated copy only reports it.
+    $relaunchArgs = Get-RelaunchArguments -BoundParameters $PSBoundParameters -Exclude 'PruneUserPath'
+    Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit -Command & { cd '$($PWD.Path)'; & '$scriptPath' $relaunchArgs }" -Verb RunAs
     exit
 }
 
@@ -295,27 +321,12 @@ if ($sshKeysSource) {
     Write-Host "[--] SSH keys: no overlay has ssh/authorized_keys; skipped" -ForegroundColor DarkGray
 }
 
-# bin/ and ~\.local\bin hold commands agents need too, so they go on PATH rather than in the profile.
-$pathEntries = Get-ManagedUserPathEntries -RepoPath $dotfilesPath -UserProfile $env:USERPROFILE
-foreach ($dir in $pathEntries) {
-    switch (Add-UserPathEntry -Directory $dir) {
-        'AlreadyPresent' { Write-Host "[OK] $dir already on the user PATH" -ForegroundColor Green }
-        'Added'          { Write-Host "[OK] $dir added to the user PATH; open a new shell to pick it up" -ForegroundColor Green }
-    }
-}
-
-# Entries in temp and agent scratch directories, or that point nowhere; see user-path.ps1.
-$prune = Invoke-UserPathPrune -Keep (Get-UserPathKeep -RepoPath $dotfilesPath -UserProfile $env:USERPROFILE) -Apply:$PruneUserPath
-if ($prune.Removed.Count -eq 0) {
-    Write-Host "[OK] user PATH has no stale entries" -ForegroundColor Green
-} else {
-    $verb = if ($prune.Applied) { "removed" } else { "would remove (dry run)" }
-    Write-Host "[OK] user PATH: $verb $($prune.Removed.Count) stale entries, $($prune.LengthBefore) -> $($prune.LengthAfter) characters:" -ForegroundColor $(if ($prune.Applied) { 'Green' } else { 'Yellow' })
-    foreach ($item in $prune.Removed) { Write-Host "     $($item.Reason): $($item.Entry)" -ForegroundColor DarkGray }
-    if ($prune.Applied) {
-        Write-Host "     the old user PATH is saved in $($prune.BackupPath)" -ForegroundColor Yellow
-    } else {
-        Write-Host "     run setup.ps1 -PruneUserPath to remove them" -ForegroundColor Yellow
+# Run from outside a checkout, setup uses the clone above, whose bin/ the user PATH step at the top
+# could not know.
+if ($dotfilesPath -ne $pathRepo) {
+    $cloneBin = Join-Path $dotfilesPath "bin"
+    if ((Add-UserPathEntry -Directory $cloneBin) -eq 'Added') {
+        Write-Host "[OK] $cloneBin added to the user PATH; open a new shell to pick it up" -ForegroundColor Green
     }
 }
 Write-Host ""

@@ -57,7 +57,10 @@ Describe 'sync.ps1' {
             'function Get-ManagedUserPathEntries { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
             'function Get-UserPathKeep { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
             'function Add-UserPathEntry { param($Directory) "AlreadyPresent" }'
-            'function Invoke-UserPathPrune { param($Keep) [pscustomobject]@{ Removed = @() } }'
+            # Strict about its parameters, so a sync that asked it to -Apply would fail here.
+            'function Invoke-UserPathPrune { [CmdletBinding()] param([string[]]$Keep, [switch]$NoDiskCheck)'
+            "    Set-Content -LiteralPath '$(Join-Path $TestDrive 'prune-args.txt')' -Value (@(`$PSBoundParameters.Keys) -join ' ')"
+            '    [pscustomobject]@{ Removed = @("a", "b") } }'
         )
         $seen = Join-Path $TestDrive 'seen.txt'
         $marker = Join-Path $private 'personal\marker'
@@ -117,6 +120,11 @@ static class Program {
 
     It 'succeeds' {
         $exit | Should -Be 0 -Because ($output -join "`n")
+    }
+
+    It 'only counts the stale user PATH entries, without looking on disk, and logs the count' {
+        (Get-Content -LiteralPath (Join-Path $TestDrive 'prune-args.txt')) -split ' ' | Sort-Object | Should -Be @('Keep', 'NoDiskCheck')
+        $syncLog | Should -Match 'user PATH has 2 stale entries; setup\.ps1 -PruneUserPath removes them'
     }
 
     It 'runs ai/install.sh after pulling the overlay repos, so it links what they now supply' {
