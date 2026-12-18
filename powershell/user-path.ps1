@@ -20,6 +20,15 @@ function Get-ManagedUserPathEntries {
     return @($entries) + (Join-Path $UserProfile '.local\bin')
 }
 
+# $Path when it is a checkout (it has a .git, a folder or a worktree's file), else $null: the
+# RepoPath setup.ps1 gives Get-ManagedUserPathEntries and Get-UserPathKeep, in -Check and in setup
+# alike, so a staging folder's bin/ is neither added nor expected.
+function Resolve-DotfilesCheckout {
+    param([Parameter(Mandatory)][string]$Path)
+    if (Test-Path -LiteralPath (Join-Path $Path '.git')) { return $Path }
+    return $null
+}
+
 # The entries the prune never removes: the managed ones, and the user's own .NET global tools
 # folder. The .NET SDK adds that folder once per user and leaves a sentinel so it never adds it
 # again, so a prune that took it out while no tool was installed would hide every tool installed
@@ -34,12 +43,14 @@ function Get-UserPathKeep {
 
 # An entry as Windows resolves it, for comparison: surrounding quotes dropped (cmd.exe reads a
 # quoted entry), %VAR% references expanded, forward slashes turned back, '.' and '..' collapsed
-# in a full path, and a trailing backslash ignored but a drive root's ('C:\' stays a root, 'C:'
-# stays drive-relative). Compare the results case-insensitively.
+# in a full path with every %VAR% expanded, and a trailing backslash ignored but a drive root's
+# ('C:\' stays a root, 'C:' stays drive-relative). A %VAR% left unexpanded keeps its '..' too, so
+# '..' cannot fold it away before Get-PathPrunePlan sees it. Compare the results
+# case-insensitively.
 function ConvertTo-PathKey {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Entry)
     $path = [Environment]::ExpandEnvironmentVariables($Entry.Trim().Trim('"').Trim()).Replace('/', '\')
-    if ($path -match '^([A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') {
+    if ($path -match '^([A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)' -and $path -notmatch '%[^%;]+%') {
         # A path Windows itself cannot read, such as one with a '|' in it, is compared as written.
         try { $path = [IO.Path]::GetFullPath($path) } catch [ArgumentException], [NotSupportedException], [IO.PathTooLongException] { }
     }

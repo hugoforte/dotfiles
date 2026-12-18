@@ -120,7 +120,9 @@ if ($Check) {
         Write-Host "[!!] ~/.ssh/authorized_keys: no overlay ships ssh/authorized_keys any more; setup.ps1 removes the copy" -ForegroundColor Yellow
     }
 
-    $pathEntries = Get-ManagedUserPathEntries -RepoPath $repoPath -UserProfile $env:USERPROFILE
+    # The same checkout test as setup below, so -Check expects what setup adds.
+    $pathRepo = Resolve-DotfilesCheckout -Path $repoPath
+    $pathEntries = Get-ManagedUserPathEntries -RepoPath $pathRepo -UserProfile $env:USERPROFILE
     foreach ($dir in $pathEntries) {
         if ((Add-UserPathEntry -Directory $dir -Check) -eq 'AlreadyPresent') {
             Write-Host "[OK] $dir on the user PATH" -ForegroundColor Green
@@ -130,7 +132,7 @@ if ($Check) {
         }
     }
 
-    $prune = Invoke-UserPathPrune -Keep (Get-UserPathKeep -RepoPath $repoPath -UserProfile $env:USERPROFILE)
+    $prune = Invoke-UserPathPrune -Keep (Get-UserPathKeep -RepoPath $pathRepo -UserProfile $env:USERPROFILE)
     if ($prune.Removed.Count -eq 0) {
         Write-Host "[OK] user PATH has no stale entries" -ForegroundColor Green
     } else {
@@ -160,8 +162,7 @@ Write-Host ""
 # bin/ and ~\.local\bin hold commands agents need too, so they go on PATH rather than in the profile.
 # bin/ only when this script sits in a checkout: from a staging folder, the checkout is chosen or
 # cloned further down, and its bin/ is added there.
-$pathRepo = Split-Path $PSScriptRoot -Parent
-if (-not (Test-Path -LiteralPath (Join-Path $pathRepo ".git"))) { $pathRepo = $null }
+$pathRepo = Resolve-DotfilesCheckout -Path (Split-Path $PSScriptRoot -Parent)
 if (-not $UserPathDone) {
     $pathEntries = Get-ManagedUserPathEntries -RepoPath $pathRepo -UserProfile $env:USERPROFILE
     foreach ($dir in $pathEntries) {
@@ -202,7 +203,8 @@ if (-not $isAdmin) {
     $scriptPath = $PSCommandPath
     # The user PATH is done above, as this user, so the elevated copy leaves it alone.
     $relaunchArgs = Get-RelaunchArguments -BoundParameters $PSBoundParameters -Exclude 'PruneUserPath', 'UserPathDone'
-    Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit -Command & { cd '$($PWD.Path)'; & '$scriptPath' $relaunchArgs -UserPathDone }" -Verb RunAs
+    $relaunchCommand = Get-RelaunchCommand -WorkingDirectory $PWD.Path -ScriptPath $scriptPath -Arguments "$relaunchArgs -UserPathDone"
+    Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit -Command $relaunchCommand" -Verb RunAs
     exit
 }
 

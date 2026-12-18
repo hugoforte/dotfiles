@@ -17,6 +17,21 @@ Describe 'Get-ManagedUserPathEntries' {
     }
 }
 
+Describe 'Resolve-DotfilesCheckout' {
+    It 'is the folder when it is a checkout or a worktree' {
+        $repo = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'repo\.git') -Force
+        $worktree = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'worktree') -Force
+        Set-Content -LiteralPath (Join-Path $worktree '.git') -Value 'gitdir: elsewhere'
+        Resolve-DotfilesCheckout -Path (Split-Path $repo -Parent) | Should -Be (Split-Path $repo -Parent)
+        Resolve-DotfilesCheckout -Path $worktree.FullName | Should -Be $worktree.FullName
+    }
+
+    It 'is nothing for a staging folder' {
+        $staging = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'staging') -Force
+        Resolve-DotfilesCheckout -Path $staging.FullName | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'Get-UserPathKeep' {
     It "is the managed entries and the user's .NET global tools folder" {
         Get-UserPathKeep -RepoPath 'C:\src\dotfiles' -UserProfile 'C:\Users\me' |
@@ -211,6 +226,11 @@ Describe 'Get-PathPrunePlan' {
         $plan = Get-PathPrunePlan -PathList 'C:\Users\me\.local\bin;C:\Users\me\.local\bin' -Keep 'C:\Users\me\.local\bin' -Exists $everything
         $plan.PathList | Should -Be 'C:\Users\me\.local\bin'
         @($plan.Removed | ForEach-Object Reason) | Should -Be @('Duplicate')
+    }
+
+    It 'keeps an entry whose %VAR% does not expand here, even with a .. after it' {
+        $plan = Get-PathPrunePlan -PathList 'C:\%DOTFILES_TEST_UNSET%\..\Temp\bin' -Exists $everything
+        $plan.Removed | Should -BeNullOrEmpty
     }
 
     It 'keeps an entry whose %VAR% does not expand here' {

@@ -20,3 +20,17 @@ function Get-RelaunchArguments {
     }
     return @($arguments) -join ' '
 }
+
+# The -Command text that runs $ScriptPath from $WorkingDirectory with $Arguments (from
+# Get-RelaunchArguments). Both paths go in single quotes, their own single quotes doubled, so a
+# folder such as C:\Users\o'brien still starts the script.
+function Get-RelaunchCommand {
+    param(
+        [Parameter(Mandatory)][string]$WorkingDirectory,
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [AllowEmptyString()][string]$Arguments = ''
+    )
+    $dir = $WorkingDirectory -replace "'", "''"
+    $script = $ScriptPath -replace "'", "''"
+    return "& { Set-Location -LiteralPath '$dir'; & '$script' $Arguments }"
+}

@@ -24,3 +24,17 @@ Describe 'Get-RelaunchArguments' {
         Get-RelaunchArguments -BoundParameters @{} | Should -Be ''
     }
 }
+
+Describe 'Get-RelaunchCommand' {
+    It "runs the script from its folder when both paths hold an apostrophe" {
+        $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive "o'brien's dir") -Force).FullName
+        $script = Join-Path $dir "set'up.ps1"
+        $out = Join-Path $TestDrive 'ran.txt'
+        Set-Content -LiteralPath $script -Value "param([string]`$RepoUrl, [switch]`$UserPathDone) Set-Content -LiteralPath '$out' -Value ((Get-Location).Path + '|' + `$RepoUrl + '|' + `$UserPathDone)"
+        $arguments = (Get-RelaunchArguments -BoundParameters ([ordered]@{ RepoUrl = "x'y" })) + ' -UserPathDone'
+        $command = Get-RelaunchCommand -WorkingDirectory $dir -ScriptPath $script -Arguments $arguments
+        & powershell -NoProfile -ExecutionPolicy Bypass -Command $command
+        $LASTEXITCODE | Should -Be 0
+        Get-Content -LiteralPath $out | Should -Be "$dir|x'y|True"
+    }
+}
