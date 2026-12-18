@@ -620,4 +620,26 @@ Describe 'claude-sign-in.cmd' {
 
         $out | Should -Be "caller-browser|C:\caller|$pathStubs;$sys32"
     }
+
+    It 'keeps a ! in its own path when the calling shell has delayed expansion on' {
+        # Run from a folder whose name has a !, so cmd's own command line has none to lose; .\
+        # because NoDefaultCurrentDirectoryInExePath, which agent shells set, stops cmd looking there.
+        $bangBin = Join-Path $TestDrive 'bang!bin'
+        New-Item -ItemType Directory -Force $bangBin | Out-Null
+        Copy-Item -LiteralPath $command, $inPrivate -Destination $bangBin
+        $savedHome = $env:USERPROFILE
+        $savedPath = $env:PATH
+        $env:USERPROFILE = $fixtureHome
+        $env:PATH = "$pathStubs;$sys32"
+        Push-Location -LiteralPath $bangBin
+        try {
+            $out = cmd.exe /d /v:on /c '.\claude-sign-in.cmd'
+        } finally {
+            Pop-Location
+            $env:USERPROFILE = $savedHome
+            $env:PATH = $savedPath
+        }
+
+        $out | Should -Be ('claude auth login|{0}|' -f (Join-Path $bangBin 'open-inprivate.cmd'))
+    }
 }

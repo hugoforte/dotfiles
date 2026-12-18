@@ -41,7 +41,7 @@ printf '# where the push goes\nurl=https://ntfy.example.net:8447/alerts\nsecrets
 # cswap: its version, and list.json for `list --json`. claude: the status.json of the folder
 # CLAUDE_CONFIG_DIR names, or home-status.json without it, and exit 1 for one not signed in, as
 # Claude Code does. curl: records its arguments, its standard input and its body, and answers as
-# curl-answer says.
+# curl-answer says, or with the HTTP status in curl-status (200 without it).
 cat > "$home/.local/bin/cswap" <<EOF
 #!/bin/sh
 case "\$*" in
@@ -64,6 +64,7 @@ printf '%s\n' "\$*" > "$work/curl-args"
 cat > "$work/curl-stdin"
 for a in "\$@"; do case "\$a" in @*) cp "\${a#@}" "$work/curl-body" ;; esac; done
 [ ! -f "$work/curl-answer" ] || { cat "$work/curl-answer" >&2; exit 22; }
+cat "$work/curl-status" 2> /dev/null || printf 200
 EOF
 printf '#!/bin/sh\necho MACBOOK\n' > "$stubs/scutil"
 chmod +x "$home/.local/bin/cswap" "$home/.local/bin/claude" "$stubs/curl" "$stubs/scutil"
@@ -79,7 +80,7 @@ NOON="$(epoch 2026-12-18T12:00:00Z)"
 # check [option]: run the script at SIGN_IN_CHECK_NOW (noon on 2026-12-18 unless set).
 check() { (cd "$work" && SIGN_IN_CHECK_NOW="${at:-$NOON}" sh "$repo/macos/check-sign-ins.sh" "$@" 2>&1); }
 says() { case "$1" in *"$2"*) echo y ;; *) echo n ;; esac; }
-reset() { rm -f "$work/curl-args" "$work/curl-stdin" "$work/curl-body" "$work/curl-answer" "$home/Library/Application Support/dotfiles/sign-in-check"; at=""; }
+reset() { rm -f "$work/curl-args" "$work/curl-stdin" "$work/curl-body" "$work/curl-answer" "$work/curl-status" "$home/Library/Application Support/dotfiles/sign-in-check"; at=""; }
 state() { cat "$home/Library/Application Support/dotfiles/sign-in-check" 2> /dev/null; }
 
 printf 'cswap %s\n' "$min" > "$work/cswap-version"
@@ -166,10 +167,17 @@ printf '%s\n~/.claude-extra' "$work/other dir" > "$overlay/machines/MACBOOK.conf
 out="$(check)"; rc=$?
 assert_eq "a run with folders not signed in succeeds" "0" "$rc"
 assert_eq "~/.claude once, each named folder once, and a folder not signed in by its name, each with its command" \
-"MACBOOK: me@example.com, ends 2026-12-19 (tomorrow). Run: claude auth login
+"MACBOOK: me@example.com, ends 2026-12-19 (tomorrow). Run: (unset CLAUDE_CONFIG_DIR; claude auth login)
 MACBOOK: ~/.claude-extra, not signed in. Run: CLAUDE_CONFIG_DIR=~/.claude-extra claude auth login
 MACBOOK: other@example.com, ends 2026-12-21 (in 3 days). Run: CLAUDE_CONFIG_DIR='$work/other dir' claude auth login" "$(cat "$work/curl-body")"
 rm -f "$overlay/ai/claude/config-dirs" "$overlay/machines/MACBOOK.config-dirs"
+# The ~/.claude command, run as a shell would run it, from a shell with another folder set.
+mkdir -p "$work/login-stub"
+printf '#!/bin/sh\nprintf "%%s|%%s" "$*" "${CLAUDE_CONFIG_DIR-unset}"\n' > "$work/login-stub/claude"
+chmod +x "$work/login-stub/claude"
+home_command="$(sed -n '1s/.*Run: //p' "$work/curl-body")"
+assert_eq "the ~/.claude command signs ~/.claude in whatever CLAUDE_CONFIG_DIR the shell has set" "auth login|unset" \
+    "$(PATH="$work/login-stub:$PATH" CLAUDE_CONFIG_DIR="$work/other dir" sh -c "eval \"\$1\"" _ "$home_command")"
 
 reset
 mkdir -p "$work/it's here"
@@ -204,14 +212,14 @@ reset
 printf '{"loggedIn":true,"email":"me@example.com","loginExpiresAt":"2026-12-20T12:00:00Z"}\n' > "$work/home-status.json"
 out="$(check --dry-run)"
 assert_eq "--dry-run prints the push" "y" "$(says "$out" "would push: Sign-ins due on MACBOOK")"
-assert_eq "line by line" "y" "$(says "$out" "  MACBOOK: me@example.com, ends 2026-12-20 (in 2 days). Run: claude auth login")"
+assert_eq "line by line" "y" "$(says "$out" "  MACBOOK: me@example.com, ends 2026-12-20 (in 2 days). Run: (unset CLAUDE_CONFIG_DIR; claude auth login)")"
 assert_eq "and sends nothing" "n" "$([ -f "$work/curl-args" ] && echo y || echo n)"
 assert_eq "nor records anything" "" "$(state)"
 
 reset
 printf '{"loggedIn":true,"email":"me@example.com","loginExpiresAt":"2027-01-10T12:00:00Z"}\n' > "$work/home-status.json"
 out="$(check --test)"
-assert_eq "--test pushes every login, due or not" "MACBOOK: me@example.com, ends 2027-01-10. Run: claude auth login" "$(cat "$work/curl-body")"
+assert_eq "--test pushes every login, due or not" "MACBOOK: me@example.com, ends 2027-01-10. Run: (unset CLAUDE_CONFIG_DIR; claude auth login)" "$(cat "$work/curl-body")"
 assert_eq "titled as a test" "y" "$(says "$(cat "$work/curl-args")" "Title: Sign-in check test on MACBOOK")"
 assert_eq "and records nothing" "" "$(state)"
 
@@ -225,6 +233,15 @@ out="$(check)"; rc=$?
 assert_eq "a refused push is no failure" "0" "$rc"
 assert_eq "it is logged with the answer" "y" "$(says "$out" "no push: https://ntfy.example.net:8447/alerts answered curl: (22) The requested URL returned error: 401")"
 assert_eq "and the day is not recorded, so the next run tries again" "" "$(state)"
+
+reset
+printf '302' > "$work/curl-status"
+out="$(check)"; rc=$?
+rm -f "$work/curl-status"
+assert_eq "a redirect, which curl --fail passes, is no failure" "0" "$rc"
+assert_eq "it is no delivery, logged with its status" "y" "$(says "$out" "no push: https://ntfy.example.net:8447/alerts answered HTTP 302")"
+assert_eq "and never said to be pushed" "n" "$(says "$out" "pushed:")"
+assert_eq "so the day is not recorded" "" "$(state)"
 
 reset
 printf 'NTFY_TOKEN=CHANGE_ME\n' > "$home/.agent-secrets/box/.secrets.env"
@@ -259,7 +276,7 @@ out="$(check)"; rc=$?
 assert_eq "cswap output with no accounts list is no failure" "0" "$rc"
 assert_eq "it is pushed with the rest, naming it" \
 "MACBOOK: claude-swap, could not read it: cswap list --json printed no accounts list. Run: cswap list
-MACBOOK: me@example.com, ends 2026-12-20 (in 2 days). Run: claude auth login" "$(cat "$work/curl-body")"
+MACBOOK: me@example.com, ends 2026-12-20 (in 2 days). Run: (unset CLAUDE_CONFIG_DIR; claude auth login)" "$(cat "$work/curl-body")"
 
 reset
 : > "$work/list.json"
@@ -278,7 +295,7 @@ chmod +x "$home/.local/bin/claude"
 out="$(check)"; rc=$?
 assert_eq "a claude that fails is no failure" "0" "$rc"
 assert_eq "it is pushed, naming its exit code" \
-    "MACBOOK: ~/.claude, could not read it: claude auth status --json exited 4. Run: claude auth login" "$(cat "$work/curl-body")"
+    "MACBOOK: ~/.claude, could not read it: claude auth status --json exited 4. Run: (unset CLAUDE_CONFIG_DIR; claude auth login)" "$(cat "$work/curl-body")"
 
 reset
 printf '#!/bin/sh\nexit 0\n' > "$home/.local/bin/claude"
