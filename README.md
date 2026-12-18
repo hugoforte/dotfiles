@@ -224,7 +224,7 @@ DESK: other@example.com, refresh failed. Run: claude-sign-in 2
 The push carries no sign-in link or code. Its command runs at that machine:
 
 - **Windows:** `claude-sign-in` (in `bin/`, on the user PATH) opens the sign-in in an Edge InPrivate window. A private window holds no claude.ai session, so the page asks which account to sign in, rather than signing in the account the browser holds or landing on the chat start page. `claude-sign-in <n>` signs claude-swap's account n in again (`cswap login <n> --browser`), `claude-sign-in` alone the login in `~/.claude`, and `claude-sign-in --config-dir <folder>` another folder's. For that one command it points Claude Code's `BROWSER` at `bin/open-inprivate.cmd`, runs the `claude` first on PATH, and adds `~\.local\bin`, where uv puts `cswap`, at the end of PATH. Every InPrivate window shares one session until the last one closes, so close them all between two sign-ins, or the second signs in the first one's account.
-- **Mac:** `cswap login <n>`, or `claude auth login`, with `CLAUDE_CONFIG_DIR` set for another folder. Each prints a link: open it in a private window, sign in as the account the line names, and paste the code back.
+- **Mac:** `cswap login <n>`, or `claude auth login`, with `CLAUDE_CONFIG_DIR` set for another folder and cleared for `~/.claude`. Each prints a link: open it in a private window, sign in as the account the line names, and paste the code back.
 
 Where the push goes is private, so an overlay names it in `ai/claude/sign-in-alerts`, as `key=value` lines:
 
