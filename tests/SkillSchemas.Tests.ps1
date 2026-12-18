@@ -1,6 +1,7 @@
 # Pester 5 suite for the JSON Schemas beside the skills (ai/skills/*/*.schema.json), which a parent
-# thread passes as outputSchema when it waits on a child's result. Each must be JSON, and every key an
-# object schema requires must be one of its properties, or no result could ever satisfy it.
+# thread passes as outputSchema when it waits on a child's result. Each must parse, and every key an
+# object schema requires must be one of its own properties: one that is not is a typo, and under
+# additionalProperties false no result could ever satisfy it.
 
 BeforeDiscovery {
     $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -9,19 +10,29 @@ BeforeDiscovery {
 }
 
 BeforeAll {
-    # The required keys, at every depth, that the object schema holding them does not define.
+    # The required keys, at every depth, that the object schema holding them does not define. It walks
+    # only the keywords whose values are schemas, so a property that is itself named "required" is data.
     function Get-UndefinedRequired($Node, [string]$At = '$') {
-        if ($Node -is [Array]) {
-            for ($i = 0; $i -lt $Node.Count; $i++) { Get-UndefinedRequired $Node[$i] "$At[$i]" }
-            return
-        }
         if ($Node -isnot [pscustomobject]) { return }
         $required = $Node.PSObject.Properties['required']
-        if ($required) {
+        if ($required -and $required.Value -is [Array]) {
             $defined = if ($Node.properties) { @($Node.properties.PSObject.Properties.Name) } else { @() }
-            foreach ($key in $required.Value) { if ($defined -notcontains $key) { "$At requires $key" } }
+            foreach ($key in $required.Value) { if ($defined -cnotcontains $key) { "$At requires $key" } }
         }
-        foreach ($property in $Node.PSObject.Properties) { Get-UndefinedRequired $property.Value "$At.$($property.Name)" }
+        foreach ($map in 'properties', '$defs', 'definitions') {
+            $children = $Node.PSObject.Properties[$map]
+            if ($children -and $children.Value -is [pscustomobject]) {
+                foreach ($child in $children.Value.PSObject.Properties) { Get-UndefinedRequired $child.Value "$At.$map.$($child.Name)" }
+            }
+        }
+        foreach ($keyword in 'items', 'additionalProperties', 'not', 'if', 'then', 'else') {
+            $child = $Node.PSObject.Properties[$keyword]
+            if ($child) { Get-UndefinedRequired $child.Value "$At.$keyword" }
+        }
+        foreach ($list in 'allOf', 'anyOf', 'oneOf') {
+            $children = $Node.PSObject.Properties[$list]
+            if ($children) { $i = 0; foreach ($child in @($children.Value)) { Get-UndefinedRequired $child "$At.$list[$i]"; $i++ } }
+        }
     }
 }
 
@@ -34,5 +45,21 @@ Describe 'skill output schemas' {
         $schema = Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json
         $schema.type | Should -Be 'object'
         @(Get-UndefinedRequired $schema) | Should -BeNullOrEmpty
+    }
+
+    Context 'the check itself' {
+        It 'reports a required key that is undefined: <Name>' -ForEach @(
+            @{ Name = 'at the top'; Json = '{"type":"object","required":["a"],"properties":{"b":{}}}'; Says = '$ requires a' }
+            @{ Name = 'under items'; Json = '{"type":"object","properties":{"x":{"type":"array","items":{"type":"object","required":["a"],"properties":{}}}}}'; Says = '$.properties.x.items requires a' }
+            @{ Name = 'by case'; Json = '{"type":"object","required":["A"],"properties":{"a":{}}}'; Says = '$ requires A' }
+            @{ Name = 'in a $defs schema'; Json = '{"type":"object","$defs":{"d":{"type":"object","required":["a"]}}}'; Says = '$.$defs.d requires a' }
+        ) {
+            @(Get-UndefinedRequired ($Json | ConvertFrom-Json)) | Should -Be @($Says)
+        }
+
+        It 'leaves a property named required alone, and passes a schema whose keys are all defined' {
+            $json = '{"type":"object","required":["required"],"properties":{"required":{"type":"boolean"}}}'
+            @(Get-UndefinedRequired ($json | ConvertFrom-Json)) | Should -BeNullOrEmpty
+        }
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: hf-adversarial-review
-description: Set a subagent on a pull request to find what is wrong with it, fix what it finds, and push. Use when asked for an adversarial review, to harden a rig work's PRs, or to review and fix a PR before handing it to the team.
+description: Set a subagent on a pull request to find what is wrong with it, fix what it finds, and push. Use when asked for an adversarial review, to harden a rig work's PRs, to review and fix a PR before handing it to the team, or to delegate one to a child thread and wait on its result.
 ---
 
 # Adversarial review
@@ -9,7 +9,7 @@ A subagent hunts a pull request for what is wrong with it. You verify each findi
 
 `$ARGUMENTS` may be PR numbers, PR URLs, or empty.
 
-The run stops for the user exactly once, at Step 1, and then goes to the end on its own. Nothing is posted to GitHub: findings go to the user in chat, and the only write is a push of commits to the PR's own branch.
+The run stops for the user exactly once, at Step 1, and then goes to the end on its own. Nothing is posted to GitHub: findings go to the user in chat, and the only write is a push of commits to the PR's own branch. A run delegated by a parent thread takes the PRs its brief names and hands back data instead: see "When a parent thread waits on the result" at the end.
 
 ## Step 1: Choose the PRs
 
@@ -100,14 +100,14 @@ One section per PR:
 - Test, lint and format status as of the push
 - Follow-ups worth their own issue
 
-Close with the PRs that now differ from when the run started, and say plainly that you are ready for the user again.
+Close with the PRs that now differ from when the run started, and say plainly that you are ready for the user again (or for the parent, in a delegated run).
 
 ## When a parent thread waits on the result
 
 A parent that hands this review to a child thread in T3 Code gets the hand-back as data, in the shape of `review-result.schema.json` beside this skill:
 
-1. Start the child with `delegate_task`. Its brief names the PRs, so the child takes those and skips Step 1's question.
+1. Start the child with `delegate_task`. Its brief says to run `hf-adversarial-review` and names the PRs, so the child takes those and skips Step 1's question.
 2. When the child wakes the parent, send the child `t3_thread_send` with `outputSchema` set to that schema, asking for the review result.
 3. Read it with `t3_thread_wait` and `untilOutput: true`: the result is its `output`.
 
-The child answers that send with Step 5 as data: every finding, fixed or declined with its reason, and each PR's head as pushed.
+The child answers that send with Step 5 as data: per PR its head, its checks, every finding fixed or dropped with its reason, and its follow-ups. A run that stopped early says so in `status` and `reason`.
