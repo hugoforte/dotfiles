@@ -129,7 +129,7 @@
         # reading usage, so cswap auto never switches. macos/install-cswap-agent.sh reads it too.
         @{ Id = 'claude-swap'
            Source = 'uv'
-           MinVersion = '1.3.0'
+           MinVersion = '1.7.0'
            Optional = 'claude-swap'
            Note = 'Keeps several Claude logins for ~/.claude and switches between them (cswap); cswap auto moves to another account before the 5-hour or 7-day limit. See README, "Claude accounts"' }
 

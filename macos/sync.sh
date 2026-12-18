@@ -3,7 +3,7 @@
 # Pulls this repo and its overlay repos, runs rig update when there is a rig checkout, then brings
 # the Mac in line with them: macos/setup.sh (the links, ~/.gitconfig-overlays, the Brewfiles only
 # when one changed, ai/install.sh), then the skill secrets when machine.local.psd1 declares
-# SearchRoots. The Mac's counterpart of
+# SearchRoots, then the "sign-ins due" push (macos/check-sign-ins.sh). The Mac's counterpart of
 # powershell/sync.ps1, run by the LaunchAgent macos/install-sync-agent.sh installs
 # (docs/adr/0009-a-launchagent-syncs-the-mac.md). Safe unattended: fast-forward only, never
 # commits or pushes.
@@ -136,6 +136,17 @@ if [ -f "$LOCAL_PSD1" ] && grep -q '^[[:space:]]*SearchRoots[[:space:]]*=' "$LOC
 else
     log "deploy-secrets.sh skipped (no SearchRoots in ai/secrets/machine.local.psd1)"
 fi
+
+# The "sign-ins due" push (macos/check-sign-ins.sh): at most once a day, from 08:00. Every line it
+# prints is worth keeping, and none has a prefix. A push the server refuses or cannot take is only
+# logged, and tried again on the next sync.
+if out="$(sh "$REPO/macos/check-sign-ins.sh" 2>&1)"; then
+    log "check-sign-ins.sh ok"
+else
+    log "check-sign-ins.sh failed"
+    failed=1
+fi
+printf '%s\n' "$out" | LC_ALL=C sed "s/$ESC\[[0-9;]*m//g" | while IFS= read -r line; do [ -z "$line" ] || log "  $line"; done
 
 if [ "$failed" = "1" ]; then
     log "sync finished with failures (above)"

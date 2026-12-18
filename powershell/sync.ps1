@@ -220,17 +220,35 @@ try {
     }
 
     # Skill secrets: only on machines whose machine.local.psd1 declares SearchRoots
+    $secretsExit = 0
     if (Test-SkillSecretsOptIn -LocalPath (Join-Path $repoRoot "ai\secrets\machine.local.psd1")) {
-        $secretsResult = & (Join-Path $PSScriptRoot "deploy-secrets.ps1") -Quiet -PassThru
-        $secretsExit = $LASTEXITCODE
-        Write-ResultLog $secretsResult
-        if ($secretsExit -ne 0) {
-            Write-Log "deploy-secrets.ps1 exited $secretsExit"
-            exit 1
+        try {
+            $secretsResult = & (Join-Path $PSScriptRoot "deploy-secrets.ps1") -Quiet -PassThru
+            $secretsExit = $LASTEXITCODE
+            Write-ResultLog $secretsResult
+            if ($secretsExit -ne 0) { Write-Log "deploy-secrets.ps1 exited $secretsExit" }
+        } catch {
+            Write-Log "deploy-secrets.ps1 failed: $($_.Exception.Message)"
+            $secretsExit = 1
         }
     } else {
         Write-Log "deploy-secrets.ps1 skipped (no SearchRoots in ai/secrets/machine.local.psd1)"
     }
+
+    # The "sign-ins due" push (sign-in-check.ps1): at most once a day, from 08:00. After the
+    # secrets step, so it reads the token just deployed, and run even when that step failed. A
+    # login it cannot read is a line of the push; a push the server refuses or cannot take is only
+    # logged, and tried again on the next sync.
+    . (Join-Path $PSScriptRoot "sign-in-check.ps1")
+    $signInFailed = $false
+    try {
+        foreach ($line in (Invoke-SignInCheckHere -RepoPath $repoRoot).Lines) { Write-Log $line }
+    } catch {
+        Write-Log "sign-in check failed: $($_.Exception.Message)"
+        $signInFailed = $true
+    }
+
+    if ($secretsExit -ne 0) { exit 1 }
 
     if ($overlayPullFailed) {
         Write-Log "sync finished, but an overlay repo could not be pulled (above)"
@@ -246,6 +264,10 @@ try {
     }
     if ($rigFailed) {
         Write-Log "sync finished, but rig update failed (above)"
+        exit 1
+    }
+    if ($signInFailed) {
+        Write-Log "sync finished, but the sign-in check failed (above)"
         exit 1
     }
     if ($awsFailed) {

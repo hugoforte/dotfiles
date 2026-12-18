@@ -31,6 +31,7 @@ macos/Brewfile all overlays
 macos/bootstrap.sh all overlays
 ai/claude/config-dirs all overlays
 ai/claude/mcp.json all overlays
+ai/claude/sign-in-alerts one overlays
 machines/{KEY}.config-dirs all overlays
 machines/ all overlays
 powershell/tools.psd1 all repo+overlays

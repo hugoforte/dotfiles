@@ -53,6 +53,7 @@ Describe 'sync.ps1' {
         Copy-Item (Join-Path $repoRoot 'powershell\*.ps1') (Join-Path $seed 'powershell')
         Set-Content -LiteralPath (Join-Path $seed 'powershell\install-tools.ps1') -Value '[pscustomobject]@{ Ok = 1 }; exit 0'
         Set-Content -LiteralPath (Join-Path $seed 'powershell\deploy-secrets.ps1') -Value '[pscustomobject]@{ Ok = 1 }; exit 0'
+        Set-Content -LiteralPath (Join-Path $seed 'powershell\sign-in-check.ps1') -Value 'function Invoke-SignInCheckHere { param($RepoPath) [pscustomobject]@{ Lines = @("sign-in me@example.com: ends 2027-01-10", "no sign-ins due") } }'
         Set-Content -LiteralPath (Join-Path $seed 'powershell\user-path.ps1') -Value @(
             'function Get-ManagedUserPathEntries { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
             'function Get-UserPathKeep { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
@@ -102,20 +103,31 @@ static class Program {
 "@
         Add-Type -TypeDefinition $nodeSource -OutputAssembly (Join-Path $stubs 'node.exe') -OutputType ConsoleApplication
 
-        $env:RIG_ROOT, $savedRigRoot = $rigRoot, $env:RIG_ROOT
-        $env:PATH, $savedPath = "$stubs;$env:PATH", $env:PATH
-        $env:USERPROFILE, $savedProfile = $home_, $env:USERPROFILE
-        $env:LOCALAPPDATA, $savedAppData = (Join-Path $home_ 'AppData'), $env:LOCALAPPDATA
-        try {
-            $output = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dotfiles 'powershell\sync.ps1') 2>&1
-            $exit = $LASTEXITCODE
-        } finally {
-            $env:USERPROFILE = $savedProfile
-            $env:LOCALAPPDATA = $savedAppData
-            $env:PATH = $savedPath
-            $env:RIG_ROOT = $savedRigRoot
+        $logPath = Join-Path $home_ 'AppData\dotfiles\sync.log'
+
+        # One sync run as the task runs it; returns its exit, its output and what it added to the log.
+        function Invoke-Sync {
+            $before = if (Test-Path -LiteralPath $logPath) { (Get-Content -LiteralPath $logPath -Raw).Length } else { 0 }
+            $env:RIG_ROOT, $savedRigRoot = $rigRoot, $env:RIG_ROOT
+            $env:PATH, $savedPath = "$stubs;$env:PATH", $env:PATH
+            $env:USERPROFILE, $savedProfile = $home_, $env:USERPROFILE
+            $env:LOCALAPPDATA, $savedAppData = (Join-Path $home_ 'AppData'), $env:LOCALAPPDATA
+            try {
+                $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dotfiles 'powershell\sync.ps1') 2>&1
+                $code = $LASTEXITCODE
+            } finally {
+                $env:USERPROFILE = $savedProfile
+                $env:LOCALAPPDATA = $savedAppData
+                $env:PATH = $savedPath
+                $env:RIG_ROOT = $savedRigRoot
+            }
+            [pscustomobject]@{ Exit = $code; Output = $out; Log = (Get-Content -LiteralPath $logPath -Raw).Substring($before) }
         }
-        $syncLog = Get-Content -LiteralPath (Join-Path $home_ 'AppData\dotfiles\sync.log') -Raw
+
+        $run = Invoke-Sync
+        $output = $run.Output
+        $exit = $run.Exit
+        $syncLog = $run.Log
     }
 
     It 'succeeds' {
@@ -145,5 +157,42 @@ static class Program {
     It 'runs rig update before ai/install.sh, which links the skills rig ships' {
         $syncLog.IndexOf('rig update ran') | Should -BeGreaterOrEqual 0
         $syncLog.IndexOf('rig update ran') | Should -BeLessThan $syncLog.IndexOf('ai/install.sh ok')
+    }
+
+    It 'runs the sign-in check after the secrets step, and logs what it says' {
+        $syncLog | Should -Match 'sign-in me@example\.com: ends 2027-01-10'
+        $syncLog | Should -Match 'no sign-ins due'
+        $syncLog.IndexOf('deploy-secrets.ps1 skipped') | Should -BeLessThan $syncLog.IndexOf('no sign-ins due')
+    }
+
+    It 'still runs the sign-in check when the secrets step fails, and a check that throws fails the sync' {
+        $script:dotfilesPusher = Join-Path $TestDrive 'dotfiles-pusher'
+        Invoke-Git clone -q (Join-Path $TestDrive 'dotfiles.git') $dotfilesPusher
+        Set-Content -LiteralPath (Join-Path $dotfilesPusher 'powershell\deploy-secrets.ps1') -Value '[pscustomobject]@{ Ok = 0 }; exit 3'
+        Set-Content -LiteralPath (Join-Path $dotfilesPusher 'powershell\sign-in-check.ps1') -Value 'function Invoke-SignInCheckHere { param($RepoPath) throw "no overlays file" }'
+        Save-Commit $dotfilesPusher 'a failing secrets step and sign-in check'
+        Invoke-Git -C $dotfilesPusher push -q origin HEAD
+        Set-Content -LiteralPath (Join-Path $dotfiles 'ai\secrets\machine.local.psd1') -Value "@{ Overlays = @('$private\personal'); SearchRoots = @('$($TestDrive -replace '''', '''''')') }"
+
+        $failed = Invoke-Sync
+
+        $failed.Exit | Should -Be 1 -Because ($failed.Output -join "`n")
+        $failed.Log | Should -Match 'deploy-secrets\.ps1 exited 3'
+        $failed.Log | Should -Match 'sign-in check failed: no overlays file'
+        $failed.Log | Should -Not -Match 'sync done'
+    }
+
+    It 'still runs the sign-in check when the secrets step throws, and fails the sync' {
+        Set-Content -LiteralPath (Join-Path $dotfilesPusher 'powershell\deploy-secrets.ps1') -Value 'throw "cannot write the secrets folder"'
+        Set-Content -LiteralPath (Join-Path $dotfilesPusher 'powershell\sign-in-check.ps1') -Value 'function Invoke-SignInCheckHere { param($RepoPath) [pscustomobject]@{ Lines = @("sign-in after a throw") } }'
+        Save-Commit $dotfilesPusher 'a secrets step that throws'
+        Invoke-Git -C $dotfilesPusher push -q origin HEAD
+
+        $thrown = Invoke-Sync
+
+        $thrown.Exit | Should -Be 1 -Because ($thrown.Output -join "`n")
+        $thrown.Log | Should -Match 'deploy-secrets\.ps1 failed: cannot write the secrets folder'
+        $thrown.Log | Should -Match 'sign-in after a throw'
+        $thrown.Log | Should -Not -Match 'sync done'
     }
 }
