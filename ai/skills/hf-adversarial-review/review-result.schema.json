@@ -1,0 +1,45 @@
+{
+  "title": "Adversarial review result",
+  "description": "What an adversarial review hands back: each PR's head after the push, every finding with its severity and outcome, and the follow-ups.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["prs", "findings", "followUps"],
+  "properties": {
+    "prs": {
+      "description": "Each PR reviewed, with its head as the run left it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url", "head", "pushed"],
+        "properties": {
+          "url": { "type": "string", "pattern": "^https://github\\.com/[^/]+/[^/]+/pull/[0-9]+$" },
+          "head": { "description": "The full SHA of the PR's head.", "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "pushed": { "description": "Whether this run pushed fixes to the PR.", "type": "boolean" }
+        }
+      }
+    },
+    "findings": {
+      "description": "Every finding the reviewer raised, most severe first.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "where", "defect", "outcome", "reason"],
+        "properties": {
+          "severity": { "enum": ["bug", "risk", "test gap", "convention"] },
+          "where": { "description": "The file and line, as path:line.", "type": "string", "minLength": 1 },
+          "defect": { "type": "string", "minLength": 1 },
+          "outcome": { "enum": ["fixed", "declined"] },
+          "reason": { "description": "What the fix changed, or why the finding was declined.", "type": "string", "minLength": 1 },
+          "commit": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" }
+        }
+      }
+    },
+    "followUps": {
+      "description": "Findings that are real but out of the PR's scope, each worth its own issue. [] when there are none.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

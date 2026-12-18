@@ -101,3 +101,13 @@ One section per PR:
 - Follow-ups worth their own issue
 
 Close with the PRs that now differ from when the run started, and say plainly that you are ready for the user again.
+
+## When a parent thread waits on the result
+
+A parent that hands this review to a child thread in T3 Code gets the hand-back as data, in the shape of `review-result.schema.json` beside this skill:
+
+1. Start the child with `delegate_task`. Its brief names the PRs, so the child takes those and skips Step 1's question.
+2. When the child wakes the parent, send the child `t3_thread_send` with `outputSchema` set to that schema, asking for the review result.
+3. Read it with `t3_thread_wait` and `untilOutput: true`: the result is its `output`.
+
+The child answers that send with Step 5 as data: every finding, fixed or declined with its reason, and each PR's head as pushed.
