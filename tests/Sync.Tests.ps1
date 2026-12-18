@@ -53,7 +53,15 @@ Describe 'sync.ps1' {
         Copy-Item (Join-Path $repoRoot 'powershell\*.ps1') (Join-Path $seed 'powershell')
         Set-Content -LiteralPath (Join-Path $seed 'powershell\install-tools.ps1') -Value '[pscustomobject]@{ Ok = 1 }; exit 0'
         Set-Content -LiteralPath (Join-Path $seed 'powershell\deploy-secrets.ps1') -Value '[pscustomobject]@{ Ok = 1 }; exit 0'
-        Set-Content -LiteralPath (Join-Path $seed 'powershell\user-path.ps1') -Value 'function Add-UserPathEntry { param($Directory) "AlreadyPresent" }'
+        Set-Content -LiteralPath (Join-Path $seed 'powershell\user-path.ps1') -Value @(
+            'function Get-ManagedUserPathEntries { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
+            'function Get-UserPathKeep { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
+            'function Add-UserPathEntry { param($Directory) "AlreadyPresent" }'
+            # Strict about its parameters, so a sync that asked it to -Apply would fail here.
+            'function Invoke-UserPathPrune { [CmdletBinding()] param([string[]]$Keep, [switch]$NoDiskCheck)'
+            "    Set-Content -LiteralPath '$(Join-Path $TestDrive 'prune-args.txt')' -Value (@(`$PSBoundParameters.Keys) -join ' ')"
+            '    [pscustomobject]@{ Removed = @("a", "b") } }'
+        )
         $seen = Join-Path $TestDrive 'seen.txt'
         $marker = Join-Path $private 'personal\marker'
         [IO.File]::WriteAllText((Join-Path $seed 'ai\install.sh'), "cat '$($marker -replace '\\', '/')' > '$($seen -replace '\\', '/')'`n")
@@ -112,6 +120,11 @@ static class Program {
 
     It 'succeeds' {
         $exit | Should -Be 0 -Because ($output -join "`n")
+    }
+
+    It 'only counts the stale user PATH entries, without looking on disk, and logs the count' {
+        (Get-Content -LiteralPath (Join-Path $TestDrive 'prune-args.txt')) -split ' ' | Sort-Object | Should -Be @('Keep', 'NoDiskCheck')
+        $syncLog | Should -Match 'user PATH has 2 stale entries; setup\.ps1 -PruneUserPath removes them'
     }
 
     It 'runs ai/install.sh after pulling the overlay repos, so it links what they now supply' {

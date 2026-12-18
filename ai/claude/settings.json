@@ -1,6 +1,9 @@
 {
   "model": "sonnet",
   "cleanupPeriodDays": 365,
+  "env": {
+    "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH": "false"
+  },
   "hooks": {
     "PreToolUse": [
       {

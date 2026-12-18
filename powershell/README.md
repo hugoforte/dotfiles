@@ -24,9 +24,10 @@ Once `setup.ps1` has run, every PowerShell host loads `profile.ps1`, which in tu
 - `markdownlint.jsonc`: default markdownlint rules, used by `bin/md-lint` when a repo has none of its own
 - `data-drive.ps1`: the stores that fill a profile (package caches, model downloads, editor extensions, agent data) and their move to the machine's data drive: `Get-DataDrive` reads `DataDrive` from the machine's files, `Move-StoreToDataDrive` moves one store and leaves a junction, refusing while a program holds it
 - `install-data-drive.ps1`: moves every store still on the system drive to the machine's `DataDrive` and sets the user variable its tool reads for its location (`-Check` reports only); does nothing on a machine with no `DataDrive`
-- `user-path.ps1`: `Add-UserPathEntry`, which puts the repo's `bin/` on the user PATH for `setup.ps1` and `sync.ps1`
+- `user-path.ps1`: the user PATH, for `setup.ps1` and `sync.ps1`: `Add-UserPathEntry` puts the repo's `bin/` and `~\.local\bin` on it (`Get-ManagedUserPathEntries`), and `Invoke-UserPathPrune` lists, or with `-Apply` removes after a backup, the entries `Get-PathPrunePlan` finds stale: in a temp folder, not a full path, missing, or duplicated; `Restore-UserPathBackup` puts a backup back. It reads and writes only `HKCU\Environment`, never the machine PATH
+- `relaunch.ps1`: `Get-RelaunchArguments` and `Get-RelaunchCommand`, the command `setup.ps1` gives its elevated copy, with every path and value quoted
 - `setup.ps1`: symlink/setup automation (`-Check` reports the managed links and changes nothing)
-- `sync.ps1`: `git pull --ff-only`, then `bin/` on the user PATH, then each overlay repo pulled, then `rig update` when there is a rig checkout, then `ai/install.sh`, then `~/.gitconfig-overlays` written, then `install-tools.ps1`, which installs only if a manifest or the machine's options changed and runs every `Configure` script regardless, then `install-data-drive.ps1`, then the rest of what the overlays supply re-applied (the merged `~/.aws/config`, removal of links left dangling by files that moved out, the `~/.ssh/authorized_keys` copy), then `deploy-secrets.ps1` if the machine has opted in (its `machine.local.psd1` declares `SearchRoots`) (an overlay repo that fails to pull, a failed `install-tools.ps1` or `install-data-drive.ps1`, or a `rig update` that says nothing of the tool or a data root, is logged, the rest still runs, and the run exits 1; `rig update`'s own exit code is not read, because it is non-zero whenever its doctor checks report anything); logs to `%LOCALAPPDATA%\dotfiles\sync.log`
+- `sync.ps1`: `git pull --ff-only`, then `bin/` and `~\.local\bin` on the user PATH (stale entries only logged), then each overlay repo pulled, then `rig update` when there is a rig checkout, then `ai/install.sh`, then `~/.gitconfig-overlays` written, then `install-tools.ps1`, which installs only if a manifest or the machine's options changed and runs every `Configure` script regardless, then `install-data-drive.ps1`, then the rest of what the overlays supply re-applied (the merged `~/.aws/config`, removal of links left dangling by files that moved out, the `~/.ssh/authorized_keys` copy), then `deploy-secrets.ps1` if the machine has opted in (its `machine.local.psd1` declares `SearchRoots`) (an overlay repo that fails to pull, a failed `install-tools.ps1` or `install-data-drive.ps1`, or a `rig update` that says nothing of the tool or a data root, is logged, the rest still runs, and the run exits 1; `rig update`'s own exit code is not read, because it is non-zero whenever its doctor checks report anything); logs to `%LOCALAPPDATA%\dotfiles\sync.log`
 - `deploy-secrets.ps1`: decrypts `ai/secrets/` and symlinks the files into every checkout that has the skill (`-Check` for report only); see `ai/secrets/README.md`
 - `install-overlays.ps1`: puts this machine on an overlay repo (`-Repo owner/name`, optionally `-Only <overlay>`): clones or pulls it beside this checkout, lists its overlays in `ai/secrets/machine.local.psd1` (creating it from the example, with `SearchRoots` set to the folder this checkout is in, when there is none) after checking they do not clash with the repo, then runs `sync.ps1`
 - `install-sync-task.ps1`: registers the "Dotfiles Sync" scheduled task that runs `sync.ps1` at logon and every 4 hours (`-Uninstall` removes it)
@@ -40,6 +41,7 @@ Once `setup.ps1` has run, every PowerShell host loads `profile.ps1`, which in tu
 cd <path-to-dotfiles>\powershell
 .\setup.ps1
 .\setup.ps1 -Check   # report the managed links and change nothing
+.\setup.ps1 -PruneUserPath   # also remove the stale user PATH entries setup lists
 ```
 
 What it does, idempotently:
@@ -49,11 +51,12 @@ What it does, idempotently:
 - Writes `%USERPROFILE%\.aws\config` from every `aws/config` in this repo and the overlays, when there is one, backing up a file it did not write
 - Writes `~/.gitconfig-overlays`, which includes each overlay's `git/gitconfig`
 - Writes `~/.ssh/authorized_keys` from the one overlay that has `ssh/authorized_keys`, backing up a file it did not write
-- Puts the repo's `bin/` on the user PATH, so `md-lint` runs in every shell, agents' included
+- Puts the repo's `bin/` and `~\.local\bin` on the user PATH, so `md-lint`, `cswap` and `claude` run in every shell, agents' included
+- Lists the stale user PATH entries (in a temp folder, not a full path, missing, or duplicated); with `-PruneUserPath` it removes them, after saving the old value to `%LOCALAPPDATA%\dotfiles\user-path-<time>.<kind>.txt`. Both user PATH steps run before the elevation, as the signed-in user, and the elevated copy (started with `-UserPathDone`) does not repeat them. The one write after the elevation is the clone's `bin/` when `setup.ps1` runs from a folder that is not a checkout; where the elevated copy runs as another account, that account's user PATH gets it
 - Installs every tool declared in `tools.psd1`, including those the scheduled task is not allowed to install unwatched
 - Offers to reload the profile
 
-`-Check` needs no elevation and does nothing else in the list above: it reports each managed link and whether `bin/` is on the user PATH, and exits non-zero if anything would change.
+`-Check` needs no elevation and does nothing else in the list above: it reports each managed link, whether `bin/` and `~\.local\bin` are on the user PATH, and any stale user PATH entries, and exits non-zero if anything would change.
 
 The elevation is **not** for the symlinks. `managed-link.ps1` uses `cmd /c mklink`, which honours Developer Mode and works unelevated — Windows PowerShell 5.1's `New-Item -ItemType SymbolicLink` does not, whatever Developer Mode says, which is why this script used to need admin. What the elevation earns now is `install-tools.ps1`: winget installs machine-wide only when elevated, and a deliberate, watched `setup.ps1` run is where that is wanted. `sync.ps1` runs the same installer unelevated and gets `--scope user`.
 
