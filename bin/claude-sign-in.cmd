@@ -11,7 +11,8 @@ rem claude is the one a shell finds first on PATH (Claude Code is installed thro
 rem ~\.local\bin, where uv puts cswap, comes last, for a PATH that lacks it. Every InPrivate window
 rem shares one session until the last one closes, so close them between two sign-ins. A
 rem CLAUDE_CONFIG_DIR the shell has set is cleared for ~/.claude and cswap, as the check reads them.
-setlocal
+rem Delayed expansion is off whatever the caller's shell has, so a ! in a path survives.
+setlocal DisableDelayedExpansion
 set "USAGE="
 set "BROWSER=%~dp0open-inprivate.cmd"
 set "PATH=%PATH%;%USERPROFILE%\.local\bin"

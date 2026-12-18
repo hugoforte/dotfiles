@@ -141,7 +141,9 @@ claude_login() {
 }
 
 if [ -n "$CLAUDE" ]; then
-    home_login="$(claude_login "" "~/.claude" "claude auth login")" || exit 1
+    # The command clears CLAUDE_CONFIG_DIR, as the read above does, so it signs ~/.claude in
+    # whatever the shell has set.
+    home_login="$(claude_login "" "~/.claude" "(unset CLAUDE_CONFIG_DIR; claude auth login)")" || exit 1
     home_email="$(printf '%s\n' "$home_login" | jq -r '.email | ascii_downcase')"
     if ! jq -r 'select(.command | startswith("cswap login")) | .email | ascii_downcase' "$LOGINS" | grep -Fqx "$home_email"; then
         printf '%s\n' "$home_login" >> "$LOGINS"
@@ -250,13 +252,20 @@ if ! printf '%s\n' "$token" | grep -Eqx 'tk_[a-z0-9]{29}'; then
     exit 0
 fi
 
-if ! answer="$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+# Only a 2xx answer is a delivery: --fail passes a redirect, which curl does not follow here.
+if ! status="$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
         curl -sS --max-time 15 --fail -K - -H "Title: $TITLE" -H "Priority: 4" -H "Tags: key" \
-            -H "Content-Type: text/plain; charset=utf-8" --data-binary "@$BODY" "$url" 2>&1 > /dev/null)"; then
+            -H "Content-Type: text/plain; charset=utf-8" --data-binary "@$BODY" \
+            -o /dev/null -w '%{http_code}' "$url" 2> "$work/curl-error")"; then
+    answer="$(cat "$work/curl-error")"
     echo "no push: $url answered ${answer:-nothing}"
     exit 0
 fi
 token=""
+case "$status" in
+    2??) ;;
+    *) echo "no push: $url answered HTTP ${status:-nothing}"; exit 0 ;;
+esac
 echo "pushed: $TITLE"
 if [ "$MODE" = check ]; then
     mkdir -p "$(dirname "$STATE")" && printf '%s\n' "$today" > "$STATE" || die "could not write $STATE"
