@@ -26,8 +26,18 @@
           "head": { "description": "The full SHA of the PR's head on GitHub after the run.", "type": "string", "pattern": "^[0-9a-f]{40}$" },
           "pushed": { "description": "Whether this run pushed fixes to the PR.", "type": "boolean" },
           "checks": {
-            "description": "Test, lint and format status of the PR's head as Step 4 left it. red: fixes stayed local after two attempts, so the head is unchanged.",
-            "enum": ["green", "red", "not run"]
+            "description": "Step 4's test, lint and format run, and the commit it ran on.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "sha"],
+            "properties": {
+              "status": { "enum": ["green", "red", "not run"] },
+              "sha": {
+                "description": "The full SHA the checks ran on: the PR's head when the fixes were pushed, else the local commit that stayed unpushed, which differs from head. With status not run, the PR's head.",
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              }
+            }
           },
           "findings": {
             "description": "Every finding the reviewer raised on this PR, most severe first.",

@@ -110,4 +110,4 @@ A parent that hands this review to a child thread in T3 Code gets the hand-back 
 2. When the child wakes the parent, send the child `t3_thread_send` with `outputSchema` set to that schema, asking for the review result.
 3. Read it with `t3_thread_wait` and `untilOutput: true`: the result is its `output`.
 
-The child answers that send with Step 5 as data: per PR its head, its checks, every finding fixed or dropped with its reason, and its follow-ups. A run that stopped early says so in `status` and `reason`.
+The child answers that send with Step 5 as data: per PR its head on GitHub, its checks with the commit they ran on (the head once pushed; the local commit when Step 4 left the fixes unpushed), every finding fixed or dropped with its reason, and its follow-ups. A run that stopped early says so in `status` and `reason`.

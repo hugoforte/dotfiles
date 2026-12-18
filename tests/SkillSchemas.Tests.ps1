@@ -47,6 +47,20 @@ Describe 'skill output schemas' {
         @(Get-UndefinedRequired $schema) | Should -BeNullOrEmpty
     }
 
+    Context 'the adversarial review result' {
+        # Fixes that fail twice stay local (hf-adversarial-review, Step 4), so a check result
+        # names the commit it ran on, which is the PR's head only when the fixes were pushed.
+        It 'names the commit each PR''s checks ran on' {
+            $RepoRoot = Split-Path -Parent $PSScriptRoot
+            $schema = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'ai/skills/hf-adversarial-review/review-result.schema.json') | ConvertFrom-Json
+            $checks = $schema.properties.prs.items.properties.checks
+            $checks.type | Should -Be 'object'
+            @($checks.required) | Should -Be @('status', 'sha')
+            @($checks.properties.status.enum) | Should -Be @('green', 'red', 'not run')
+            $checks.properties.sha.pattern | Should -Be '^[0-9a-f]{40}$'
+        }
+    }
+
     Context 'the check itself' {
         It 'reports a required key that is undefined: <Name>' -ForEach @(
             @{ Name = 'at the top'; Json = '{"type":"object","required":["a"],"properties":{"b":{}}}'; Says = '$ requires a' }
