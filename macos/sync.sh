@@ -137,6 +137,17 @@ else
     log "deploy-secrets.sh skipped (no SearchRoots in ai/secrets/machine.local.psd1)"
 fi
 
+# The "sign-ins due" push (macos/check-sign-ins.sh): at most once a day, from 08:00. Every line it
+# prints is worth keeping, and none has a prefix. A push the server refuses or cannot take is only
+# logged, and tried again on the next sync.
+if out="$(sh "$REPO/macos/check-sign-ins.sh" 2>&1)"; then
+    log "check-sign-ins.sh ok"
+else
+    log "check-sign-ins.sh failed"
+    failed=1
+fi
+printf '%s\n' "$out" | LC_ALL=C sed "s/$ESC\[[0-9;]*m//g" | while IFS= read -r line; do [ -z "$line" ] || log "  $line"; done
+
 if [ "$failed" = "1" ]; then
     log "sync finished with failures (above)"
     exit 1

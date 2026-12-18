@@ -123,9 +123,27 @@ if ($Check) {
         Write-Host "[!!] $binPath is not on the user PATH" -ForegroundColor Yellow
     }
 
+    # The claude a shell runs is Claude Code's native install; see sign-in-check.ps1. Only
+    # reported: removing another install is the person's call.
+    . (Join-Path $PSScriptRoot "sign-in-check.ps1")
+    $claudeFound = @(Get-Command claude -All -ErrorAction SilentlyContinue | Where-Object { $_.Source } | ForEach-Object { $_.Source })
+    $shadow = Get-ClaudeShadow -Found $claudeFound -Native "$env:USERPROFILE\.local\bin\claude.exe"
+    $byHand = 0
+    if ($shadow) {
+        $byHand++
+        Write-Host "[!!] $shadow" -ForegroundColor Yellow
+    } elseif ($claudeFound) {
+        Write-Host "[OK] claude on PATH is $($claudeFound[0])" -ForegroundColor Green
+    }
+
     Write-Host ""
     if ($wrong -gt 0) {
         Write-Host "$wrong item(s) would change. Run setup.ps1 to apply." -ForegroundColor Yellow
+    }
+    if ($byHand -gt 0) {
+        Write-Host "$byHand item(s) setup.ps1 leaves alone; fix them as each says." -ForegroundColor Yellow
+    }
+    if ($wrong -gt 0 -or $byHand -gt 0) {
         exit 1
     }
     Write-Host "Every managed file is in place, and bin/ is on the user PATH." -ForegroundColor Green

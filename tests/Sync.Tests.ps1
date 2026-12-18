@@ -54,6 +54,7 @@ Describe 'sync.ps1' {
         Set-Content -LiteralPath (Join-Path $seed 'powershell\install-tools.ps1') -Value '[pscustomobject]@{ Ok = 1 }; exit 0'
         Set-Content -LiteralPath (Join-Path $seed 'powershell\deploy-secrets.ps1') -Value '[pscustomobject]@{ Ok = 1 }; exit 0'
         Set-Content -LiteralPath (Join-Path $seed 'powershell\user-path.ps1') -Value 'function Add-UserPathEntry { param($Directory) "AlreadyPresent" }'
+        Set-Content -LiteralPath (Join-Path $seed 'powershell\sign-in-check.ps1') -Value 'function Invoke-SignInCheckHere { param($RepoPath) [pscustomobject]@{ Lines = @("sign-in me@example.com: ends 2027-01-10", "no sign-ins due") } }'
         $seen = Join-Path $TestDrive 'seen.txt'
         $marker = Join-Path $private 'personal\marker'
         [IO.File]::WriteAllText((Join-Path $seed 'ai\install.sh'), "cat '$($marker -replace '\\', '/')' > '$($seen -replace '\\', '/')'`n")
@@ -132,5 +133,10 @@ static class Program {
     It 'runs rig update before ai/install.sh, which links the skills rig ships' {
         $syncLog.IndexOf('rig update ran') | Should -BeGreaterOrEqual 0
         $syncLog.IndexOf('rig update ran') | Should -BeLessThan $syncLog.IndexOf('ai/install.sh ok')
+    }
+
+    It 'runs the sign-in check and logs what it says' {
+        $syncLog | Should -Match 'sign-in me@example\.com: ends 2027-01-10'
+        $syncLog | Should -Match 'no sign-ins due'
     }
 }

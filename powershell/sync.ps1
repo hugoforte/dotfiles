@@ -212,6 +212,18 @@ try {
         Write-Log "removed ~/.ssh/authorized_keys: no overlay ships ssh/authorized_keys any more"
     }
 
+    # The "sign-ins due" push (sign-in-check.ps1): at most once a day, from 08:00. Before the
+    # secrets step, which can stop the run; the token it reads was deployed by an earlier sync. A
+    # push the server refuses or cannot take is only logged, and tried again on the next sync.
+    . (Join-Path $PSScriptRoot "sign-in-check.ps1")
+    $signInFailed = $false
+    try {
+        foreach ($line in (Invoke-SignInCheckHere -RepoPath $repoRoot).Lines) { Write-Log $line }
+    } catch {
+        Write-Log "sign-in check failed: $($_.Exception.Message)"
+        $signInFailed = $true
+    }
+
     # Skill secrets: only on machines whose machine.local.psd1 declares SearchRoots
     if (Test-SkillSecretsOptIn -LocalPath (Join-Path $repoRoot "ai\secrets\machine.local.psd1")) {
         $secretsResult = & (Join-Path $PSScriptRoot "deploy-secrets.ps1") -Quiet -PassThru
@@ -239,6 +251,10 @@ try {
     }
     if ($rigFailed) {
         Write-Log "sync finished, but rig update failed (above)"
+        exit 1
+    }
+    if ($signInFailed) {
+        Write-Log "sync finished, but the sign-in check failed (above)"
         exit 1
     }
     if ($awsFailed) {
