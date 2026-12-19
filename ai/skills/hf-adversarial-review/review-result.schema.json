@@ -1,0 +1,72 @@
+{
+  "title": "Adversarial review result",
+  "description": "Step 5 of hf-adversarial-review as data, for a parent thread that waits on it: whether the run finished, and per PR its head, its checks and every finding.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "reason", "prs"],
+  "properties": {
+    "status": {
+      "description": "completed: every PR was reviewed. stopped: the run ended early (no open PR, a dirty worktree, a question for the parent).",
+      "enum": ["completed", "stopped"]
+    },
+    "reason": {
+      "description": "Why the run stopped, or a one-line summary when it completed.",
+      "type": "string",
+      "minLength": 1
+    },
+    "prs": {
+      "description": "One entry per PR the run took, in the order reviewed. [] when it stopped before taking any.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url", "head", "pushed", "checks", "findings", "followUps"],
+        "properties": {
+          "url": { "type": "string", "pattern": "^https://github\\.com/[^/]+/[^/]+/pull/[0-9]+$" },
+          "head": { "description": "The full SHA of the PR's head on GitHub after the run.", "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "pushed": { "description": "Whether this run pushed fixes to the PR.", "type": "boolean" },
+          "checks": {
+            "description": "Step 4's test, lint and format run, and the commit it ran on.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "scope", "sha"],
+            "properties": {
+              "status": { "enum": ["green", "red", "not run"] },
+              "scope": {
+                "description": "What sha names. pushed: the PR's head, as pushed (also when nothing needed fixing, or the checks did not run). local-commit: a commit that stayed unpushed. worktree: the commit under uncommitted changes, which the checks ran with.",
+                "enum": ["pushed", "local-commit", "worktree"]
+              },
+              "sha": {
+                "description": "The full SHA of the commit the scope names.",
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              }
+            }
+          },
+          "findings": {
+            "description": "Every finding the reviewer raised on this PR, most severe first.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["severity", "where", "defect", "outcome", "reason"],
+              "properties": {
+                "severity": { "enum": ["bug", "risk", "test gap", "convention"] },
+                "where": { "description": "The file and line, as path:line.", "type": "string", "minLength": 1 },
+                "defect": { "type": "string", "minLength": 1 },
+                "outcome": { "description": "Step 3's verdict: fixed, or dropped (out of scope included, which is also a follow-up).", "enum": ["fixed", "dropped"] },
+                "reason": { "description": "What the fix changed, or why the finding was dropped.", "type": "string", "minLength": 1 },
+                "commit": { "description": "The fix's commit SHA; give it whenever outcome is fixed.", "type": "string", "pattern": "^[0-9a-f]{7,40}$" }
+              }
+            }
+          },
+          "followUps": {
+            "description": "Real findings out of this PR's scope, each worth its own issue. [] when there are none.",
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  }
+}
