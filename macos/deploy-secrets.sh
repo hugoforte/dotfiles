@@ -125,10 +125,12 @@ while IFS="$FS" read -r id marker remote files registry; do
         # The three that keep the copy are not drift: a deploy keeps it too, and only a person
         # settles it, by re-encrypting the copy into the repo or deleting it.
         settle="re-encrypt it into $encrypted with hf-dotfiles-secrets, or delete it to take the repo's"
+        # A copy written by hand may be readable by others; whatever this run keeps is closed
+        # here. A decrypt it puts in place comes from mktemp, already its owner's alone.
+        [ "$MODE" = "check" ] || [ ! -f "$decrypted" ] || chmod 600 "$decrypted"
         case "$action" in
             current)
                 rm -f "$tmp"
-                [ "$MODE" = "check" ] || chmod 600 "$decrypted"
                 success "$id/$file current" ;;
             create|update)
                 if [ "$MODE" = "check" ]; then

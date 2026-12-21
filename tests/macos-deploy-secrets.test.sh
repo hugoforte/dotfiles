@@ -253,6 +253,13 @@ case "$(uname -s)" in
         run > /dev/null
         assert_eq "a decrypted file found readable by others is made its owner's alone" "rw-------" "$(ls -l "$secrets/db-query/.secrets.env" | cut -c2-10)"
         assert_eq "and so is ~/.agent-secrets" "rwx------" "$(ls -ld "$secrets" | cut -c2-10)"
+        printf 'DB=written-here\n' > "$secrets/db-query/.secrets.env"
+        chmod 644 "$secrets/db-query/.secrets.env"
+        run > /dev/null
+        assert_eq "a copy kept for changes of its own is made its owner's alone too" "rw-------" "$(ls -l "$secrets/db-query/.secrets.env" | cut -c2-10)"
+        assert_eq "and keeps what it holds" "DB=written-here" "$(cat "$secrets/db-query/.secrets.env")"
+        rm "$secrets/db-query/.secrets.env"
+        run > /dev/null
         ;;
 esac
 
