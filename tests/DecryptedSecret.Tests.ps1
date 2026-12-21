@@ -1,8 +1,7 @@
 # deploy-secrets.ps1's phase 1: a fresh decrypt meets the machine's copy in ~/.agent-secrets.
 # The copy may hold something the repo does not yet, such as keys provisioned on this machine,
-# so it is never replaced without a backup, and never replaced at all when it is newer than the
-# encrypted file. Everything happens under TestDrive:; no sops runs, since the decrypt is an
-# argument.
+# so it is replaced only when the record of the last deploy shows the copy has not changed since.
+# Everything happens under TestDrive:; no sops runs, since the decrypt is an argument.
 
 BeforeAll {
     . (Join-Path (Split-Path $PSScriptRoot -Parent) 'powershell\decrypted-secret.ps1')
@@ -14,14 +13,17 @@ BeforeAll {
     }
 
     function New-TextFile {
-        param([string]$Path, [string]$Content, [datetime]$WrittenUtc)
+        param([string]$Path, [string]$Content)
         [IO.File]::WriteAllText($Path, $Content)
-        if ($WrittenUtc) { (Get-Item -LiteralPath $Path).LastWriteTimeUtc = $WrittenUtc }
         return $Path
     }
 
-    $script:Old = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
-    $script:New = [datetime]::new(2026, 6, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    function Get-TextHash {
+        param([string]$Content)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Content))
+        return -join ($bytes | ForEach-Object { $_.ToString('X2') })
+    }
 }
 
 Describe 'Update-DecryptedSecret' {
@@ -29,110 +31,146 @@ Describe 'Update-DecryptedSecret' {
     BeforeEach {
         $work = New-WorkDir
         $copy = Join-Path $work '.secrets.env'
-        $fresh = New-TextFile (Join-Path $work '.secrets.env.tmp') 'DB=from-repo'
-        $encrypted = New-TextFile (Join-Path $work 'encrypted.env') 'ENC' $script:New
-        $backups = Join-Path $work 'backups'
+        $fresh = Join-Path $work '.secrets.env.tmp'
+        $record = Join-Path (Join-Path $work '.deployed') '.secrets.env.sha256'
+        function Invoke-Update { param([string]$Decrypt, [switch]$Check)
+            New-TextFile $fresh $Decrypt | Out-Null
+            Update-DecryptedSecret -Path $copy -Fresh $fresh -RecordPath $record -Check:$Check
+        }
+        function Set-Record { param([string]$Content)
+            New-Item -ItemType Directory -Path (Split-Path $record -Parent) -Force | Out-Null
+            New-TextFile $record (Get-TextHash $Content) | Out-Null
+        }
+    }
+
+    AfterEach {
+        Test-Path -LiteralPath $fresh | Should -BeFalse -Because 'the fresh decrypt is always consumed'
     }
 
     Context 'when there is no copy yet' {
 
-        It 'puts the decrypt in place' {
-            (Update-DecryptedSecret -Path $copy -Fresh $fresh -Encrypted $encrypted -BackupDir $backups).Action |
-                Should -Be 'Created'
+        It 'puts the decrypt in place and records it' {
+            (Invoke-Update 'DB=one').Action | Should -Be 'Created'
 
-            [IO.File]::ReadAllText($copy) | Should -Be 'DB=from-repo'
-            Test-Path -LiteralPath $fresh | Should -BeFalse
+            [IO.File]::ReadAllText($copy) | Should -Be 'DB=one'
+            [IO.File]::ReadAllText($record) | Should -Be (Get-TextHash 'DB=one')
         }
 
         It 'with -Check, says so and writes nothing' {
-            (Update-DecryptedSecret -Path $copy -Fresh $fresh -Encrypted $encrypted -BackupDir $backups -Check).Action |
-                Should -Be 'WouldCreate'
+            (Invoke-Update 'DB=one' -Check).Action | Should -Be 'WouldCreate'
 
             Test-Path -LiteralPath $copy | Should -BeFalse
-            Test-Path -LiteralPath $fresh | Should -BeFalse
+            Test-Path -LiteralPath $record | Should -BeFalse
         }
     }
 
     Context 'when the copy matches the decrypt' {
 
-        It 'leaves it and backs nothing up' {
-            New-TextFile $copy 'DB=from-repo' $script:Old | Out-Null
+        It 'leaves it, and records it when nothing was recorded' {
+            New-TextFile $copy 'DB=one' | Out-Null
 
-            (Update-DecryptedSecret -Path $copy -Fresh $fresh -Encrypted $encrypted -BackupDir $backups).Action |
-                Should -Be 'Current'
+            (Invoke-Update 'DB=one').Action | Should -Be 'Current'
 
-            Test-Path -LiteralPath $fresh | Should -BeFalse
-            Test-Path -LiteralPath $backups | Should -BeFalse
+            [IO.File]::ReadAllText($record) | Should -Be (Get-TextHash 'DB=one')
+        }
+
+        It 'with -Check, records nothing' {
+            New-TextFile $copy 'DB=one' | Out-Null
+
+            (Invoke-Update 'DB=one' -Check).Action | Should -Be 'Current'
+
+            Test-Path -LiteralPath $record | Should -BeFalse
         }
     }
 
-    Context 'when the copy differs and is older than the encrypted file' {
+    Context 'when only the repo changed since the last deploy' {
 
-        BeforeEach { New-TextFile $copy 'DB=before-rotation' $script:Old | Out-Null }
-
-        It 'takes the decrypt' {
-            (Update-DecryptedSecret -Path $copy -Fresh $fresh -Encrypted $encrypted -BackupDir $backups).Action |
-                Should -Be 'Updated'
-
-            [IO.File]::ReadAllText($copy) | Should -Be 'DB=from-repo'
-            Test-Path -LiteralPath $fresh | Should -BeFalse
+        BeforeEach {
+            New-TextFile $copy 'DB=before-rotation' | Out-Null
+            Set-Record 'DB=before-rotation'
         }
 
-        It 'backs the old copy up first, into the backup folder' {
-            $result = Update-DecryptedSecret -Path $copy -Fresh $fresh -Encrypted $encrypted -BackupDir $backups
+        It 'takes the decrypt and records it' {
+            (Invoke-Update 'DB=rotated').Action | Should -Be 'Updated'
 
-            $result.BackupPath | Should -BeLike "$backups\.secrets.env.backup.*"
-            [IO.File]::ReadAllText($result.BackupPath) | Should -Be 'DB=before-rotation'
+            [IO.File]::ReadAllText($copy) | Should -Be 'DB=rotated'
+            [IO.File]::ReadAllText($record) | Should -Be (Get-TextHash 'DB=rotated')
         }
 
         It 'with -Check, says it would update and changes nothing' {
-            (Update-DecryptedSecret -Path $copy -Fresh $fresh -Encrypted $encrypted -BackupDir $backups -Check).Action |
-                Should -Be 'WouldUpdate'
+            (Invoke-Update 'DB=rotated' -Check).Action | Should -Be 'WouldUpdate'
 
             [IO.File]::ReadAllText($copy) | Should -Be 'DB=before-rotation'
-            Test-Path -LiteralPath $fresh | Should -BeFalse
-            Test-Path -LiteralPath $backups | Should -BeFalse
+            [IO.File]::ReadAllText($record) | Should -Be (Get-TextHash 'DB=before-rotation')
         }
     }
 
-    Context 'when the copy differs and is newer than the encrypted file' {
+    Context 'when only the copy changed since the last deploy' {
 
-        # Keys written on this machine after the repo's copy was last encrypted or pulled: the
-        # repo is the stale side, so taking its decrypt would lose them.
+        # Keys written on this machine that the repo does not have yet.
         BeforeEach {
-            (Get-Item -LiteralPath $encrypted).LastWriteTimeUtc = $script:Old
-            New-TextFile $copy 'DB=provisioned-here' $script:New | Out-Null
+            Set-Record 'DB=from-repo'
+            New-TextFile $copy 'DB=provisioned-here' | Out-Null
         }
 
-        It 'keeps the copy and says why' {
-            (Update-DecryptedSecret -Path $copy -Fresh $fresh -Encrypted $encrypted -BackupDir $backups).Action |
-                Should -Be 'LocalNewer'
+        It 'keeps the copy' {
+            (Invoke-Update 'DB=from-repo').Action | Should -Be 'LocalChanged'
 
             [IO.File]::ReadAllText($copy) | Should -Be 'DB=provisioned-here'
-            Test-Path -LiteralPath $fresh | Should -BeFalse
+            [IO.File]::ReadAllText($record) | Should -Be (Get-TextHash 'DB=from-repo')
         }
 
-        It 'leaves its time alone, so the next run keeps it too' {
-            Update-DecryptedSecret -Path $copy -Fresh $fresh -Encrypted $encrypted -BackupDir $backups | Out-Null
+        It 'keeps it on every run, whatever happened to the encrypted file' {
+            Invoke-Update 'DB=from-repo' | Out-Null
 
-            (Get-Item -LiteralPath $copy).LastWriteTimeUtc | Should -Be $script:New
+            (Invoke-Update 'DB=from-repo').Action | Should -Be 'LocalChanged'
+            [IO.File]::ReadAllText($copy) | Should -Be 'DB=provisioned-here'
         }
 
         It 'with -Check, reports the same state' {
-            (Update-DecryptedSecret -Path $copy -Fresh $fresh -Encrypted $encrypted -BackupDir $backups -Check).Action |
-                Should -Be 'LocalNewer'
+            (Invoke-Update 'DB=from-repo' -Check).Action | Should -Be 'LocalChanged'
 
             [IO.File]::ReadAllText($copy) | Should -Be 'DB=provisioned-here'
-            Test-Path -LiteralPath $fresh | Should -BeFalse
         }
 
-        It 'takes the decrypt once the repo has the copy re-encrypted, which makes it newer' {
-            Update-DecryptedSecret -Path $copy -Fresh $fresh -Encrypted $encrypted -BackupDir $backups | Out-Null
-            (Get-Item -LiteralPath $encrypted).LastWriteTimeUtc = $script:New.AddDays(1)
-            $again = New-TextFile (Join-Path $work '.secrets.env.tmp') 'DB=provisioned-here'
+        It 'is current once the copy is re-encrypted into the repo' {
+            (Invoke-Update 'DB=provisioned-here').Action | Should -Be 'Current'
 
-            (Update-DecryptedSecret -Path $copy -Fresh $again -Encrypted $encrypted -BackupDir $backups).Action |
-                Should -Be 'Current'
+            [IO.File]::ReadAllText($record) | Should -Be (Get-TextHash 'DB=provisioned-here')
+        }
+
+        It 'takes the decrypt once the copy is deleted' {
+            Remove-Item -LiteralPath $copy
+
+            (Invoke-Update 'DB=from-repo').Action | Should -Be 'Created'
+            [IO.File]::ReadAllText($copy) | Should -Be 'DB=from-repo'
+        }
+    }
+
+    Context 'when both changed since the last deploy' {
+
+        # The copy has keys added here, and the repo has a rotation, or the same file
+        # re-encrypted for a new recipient with another machine's change in it.
+        It 'keeps the copy and the record' {
+            Set-Record 'DB=from-repo'
+            New-TextFile $copy 'DB=provisioned-here' | Out-Null
+
+            (Invoke-Update 'DB=rotated').Action | Should -Be 'Conflict'
+
+            [IO.File]::ReadAllText($copy) | Should -Be 'DB=provisioned-here'
+            [IO.File]::ReadAllText($record) | Should -Be (Get-TextHash 'DB=from-repo')
+        }
+    }
+
+    Context 'when nothing was recorded and the copy differs' {
+
+        It 'keeps the copy, since it cannot tell which side changed' {
+            New-TextFile $copy 'DB=provisioned-here' | Out-Null
+
+            (Invoke-Update 'DB=from-repo').Action | Should -Be 'Unrecorded'
+
+            [IO.File]::ReadAllText($copy) | Should -Be 'DB=provisioned-here'
+            Test-Path -LiteralPath $record | Should -BeFalse
         }
     }
 }

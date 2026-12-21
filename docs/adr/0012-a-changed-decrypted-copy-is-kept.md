@@ -1,0 +1,9 @@
+# A decrypted copy with changes of its own is kept, not backed up and replaced
+
+`deploy-secrets` decrypts each skill secret into `~/.agent-secrets/<skill>/`. That copy is not written by the deploy alone: keys provisioned on a machine land there first and reach the repo only when someone re-encrypts them. A sync that replaced a differing copy with the repo's decrypt lost such keys an hour after they were written.
+
+[ADR 0003](0003-back-up-then-link.md) rejected "refuse and warn" for a real file where a link belongs, because it leaves the user stuck, and backs the file up instead. The decrypted copy is the other way round, for two reasons. The skill reads that path: a backup moves new values somewhere nothing reads, and the skill runs on the old ones without anyone being told, which is the loss itself, one folder over. And no run of the installer can merge two versions of a secret; only a person can, so a warning on every run until they do is the honest state, not a stuck one. The warning names the way out: re-encrypt the copy, merge by hand, or delete it to take the repo's.
+
+Which side changed is told by a record, the SHA-256 of the last decrypt the machine put in place or found there, not by file times. Re-encrypting a file for a new recipient (`sops updatekeys`), a fresh clone or a branch checkout rewrites the encrypted file without changing what it holds, so a time comparison would replace the copy in exactly the cases that are common. A copy that still matches its record changed only on the repo's side, and git history holds what replacing it removes, so it is replaced without a backup that would keep an old credential in plaintext after a rotation.
+
+A real file in a checkout, where the link belongs, still follows ADR 0003: backed up, then linked over. When it differs from the decrypted copy that is now a warning, naming the backup, since a writer that replaces a file by rename leaves new values there.

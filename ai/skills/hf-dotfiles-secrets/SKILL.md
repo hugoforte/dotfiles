@@ -27,8 +27,9 @@ The procedures live in `ai/secrets/README.md` of the dotfiles repo. Read it firs
 | Decrypt fails on this machine | this machine is not a recipient: "Add a machine" |
 | A stray real file was found where a link belongs | it was moved to `%USERPROFILE%\.agent-secrets\backups\`; compare before discarding |
 | You wrote or provisioned a secret on this machine, in `%USERPROFILE%\.agent-secrets\<skill>\` | re-encrypt that copy into the repo now: "Add or update a secret file" |
-| Deploy says a copy "differs from the repo and is newer", and kept it | the same: re-encrypt it, or delete it only once you know the repo's is the one to keep |
-| Deploy replaced a copy and named a backup under `backups\decrypted\` | the repo's value won; compare the backup with it before discarding |
+| Deploy says a copy "has changes the repo does not", or "differs … no earlier deploy recorded", and kept it | the same: re-encrypt it, or delete it only once you know the repo's is the one to keep |
+| Deploy says a copy and the repo "have both changed" | merge both into the repo's file with `sops edit`, then delete the copy: "Add or update a secret file" |
+| Deploy says a checkout's file "was a real file that differs" and names a backup | something replaced the link; move any new values from the backup into the decrypted copy and re-encrypt it |
 
 ## Verifying
 

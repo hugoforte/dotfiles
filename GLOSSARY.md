@@ -47,7 +47,7 @@ _Avoid_: overwrite, replace, clobber
 ### Being in sync, or not
 
 **Drift**:
-A difference between a machine and the repo that re-running the installer would fix. Deliberately narrower than "any difference": live-only additions under a managed key are not drift, and neither is a failed decrypt, because no amount of re-running corrects either.
+A difference between a machine and the repo that re-running the installer would fix. Deliberately narrower than "any difference": live-only additions under a managed key are not drift, and neither is a failed decrypt or a decrypted copy kept for changes of its own, because no amount of re-running corrects any of them.
 _Avoid_: diff, delta, out of sync
 
 **Check**:

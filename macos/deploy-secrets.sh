@@ -11,10 +11,11 @@
 # ~/.agent-secrets/<skill>/, readable by its owner alone. An entry with no Marker belongs to a
 # shipped skill, which reads its files from there and is never linked. Idempotent. A real file
 # where a link goes is moved to ~/.agent-secrets/backups/, never left in the checkout. A failed
-# decrypt leaves the previous decrypted copy in place. A decrypted copy that differs from the repo
-# is kept, with a warning, when it is newer than the encrypted file, and otherwise moved to
-# ~/.agent-secrets/backups/decrypted/<skill>/ before the decrypt replaces it
-# (powershell/decrypted-secret.ps1 says why). Any warning exits 1.
+# decrypt leaves the previous decrypted copy in place. A decrypted copy is replaced only when it
+# still matches the last decrypt this machine deployed, recorded in ~/.agent-secrets/.deployed/;
+# one with changes of its own is kept, with a warning on every run
+# (powershell/decrypted-secret.ps1 says why). A real file displaced from a checkout that differs
+# from the decrypted copy is a warning too. Any warning exits 1.
 #
 # The registries are read by awk, so an entry must put each key on a line of its own with a
 # quoted value, Files as one @(...) on one line, as every registry here does, and a Remote beside
@@ -48,6 +49,13 @@ FS="$REGISTRY_FS"
 WARNED=0
 DRIFT=0
 warn() { warning "$1"; WARNED=$((WARNED + 1)); }
+
+# sha256_of <file>: its SHA-256 in hex. shasum on a Mac, sha256sum where there is no shasum.
+sha256_of() {
+    if command -v shasum > /dev/null 2>&1; then sha_line="$(shasum -a 256 < "$1")" || return 1
+    else sha_line="$(sha256sum < "$1")" || return 1; fi
+    printf '%s' "${sha_line%% *}"
+}
 
 # --- Preconditions -------------------------------------------------------------------------------
 
@@ -90,31 +98,67 @@ while IFS="$FS" read -r id marker remote files registry; do
             warn "$id/$file failed to decrypt (is this machine a recipient in .sops.yaml?)"
             continue
         fi
+        # Which side changed, told by the record of the last decrypt put in place or found there:
+        # powershell/decrypted-secret.ps1 has the table and the reasons.
+        record="$SECRETS_HOME/.deployed/$id/$file.sha256"
+        recorded=""
+        [ -f "$record" ] && recorded="$(cat "$record")"
+        if ! fresh_hash="$(sha256_of "$tmp")" || [ -z "$fresh_hash" ]; then
+            rm -f "$tmp"
+            warn "$id/$file: could not hash the decrypt, so $decrypted was left as it was"
+            continue
+        fi
         if [ -f "$decrypted" ] && cmp -s "$tmp" "$decrypted"; then
-            rm -f "$tmp"
-            [ "$MODE" = "check" ] || chmod 600 "$decrypted"
-            success "$id/$file current"
-        elif [ -f "$decrypted" ] && [ "$decrypted" -nt "$encrypted" ]; then
-            # Written here after the repo's file was last encrypted or pulled, such as keys
-            # provisioned on this machine: the repo is the stale side. Not drift, since a
-            # deploy keeps it; only a re-encrypt or a delete settles it.
-            rm -f "$tmp"
-            warn "$id/$file: $decrypted differs from the repo and is newer than $encrypted, so it was kept. Re-encrypt it into the repo with hf-dotfiles-secrets, or delete it to take the repo's."
-        elif [ "$MODE" = "check" ]; then
-            rm -f "$tmp"
-            DRIFT=$((DRIFT + 1))
-            warn "$id/$file would be updated"
-        elif [ -f "$decrypted" ]; then
-            if move_aside "$decrypted" "$SECRETS_HOME/backups/decrypted/$id"; then
-                mv -f "$tmp" "$decrypted"
-                success "$id/$file decrypted; the copy it replaced is in $backup"
-            else
-                rm -f "$tmp"
-                warn "$id/$file: could not back up the copy it would replace, so it was kept"
-            fi
+            action=current
+        elif [ ! -f "$decrypted" ]; then
+            action=create
+        elif [ -z "$recorded" ]; then
+            action=unrecorded
+        elif [ "$(sha256_of "$decrypted")" = "$recorded" ]; then
+            action=update
+        elif [ "$fresh_hash" = "$recorded" ]; then
+            action=local
         else
-            mv -f "$tmp" "$decrypted"
-            success "$id/$file decrypted"
+            action=conflict
+        fi
+
+        # The three that keep the copy are not drift: a deploy keeps it too, and only a person
+        # settles it, by re-encrypting the copy into the repo or deleting it.
+        settle="re-encrypt it into $encrypted with hf-dotfiles-secrets, or delete it to take the repo's"
+        case "$action" in
+            current)
+                rm -f "$tmp"
+                [ "$MODE" = "check" ] || chmod 600 "$decrypted"
+                success "$id/$file current" ;;
+            create|update)
+                if [ "$MODE" = "check" ]; then
+                    rm -f "$tmp"
+                    DRIFT=$((DRIFT + 1))
+                    warn "$id/$file would be updated"
+                    continue
+                fi
+                if ! mv -f "$tmp" "$decrypted"; then
+                    rm -f "$tmp"
+                    warn "$id/$file: could not move the decrypt into $decrypted, left as it was"
+                    continue
+                fi
+                success "$id/$file decrypted" ;;
+            local)
+                rm -f "$tmp"
+                warn "$id/$file: $decrypted has changes the repo does not, so it was kept: $settle." ;;
+            conflict)
+                rm -f "$tmp"
+                warn "$id/$file: $decrypted and the repo have both changed since the last deploy, so it was kept. Merge the two by hand: sops edit $encrypted with hf-dotfiles-secrets, or delete the copy to take the repo's." ;;
+            unrecorded)
+                rm -f "$tmp"
+                warn "$id/$file: $decrypted differs from the repo, and no earlier deploy recorded which side changed, so it was kept. Compare them, then $settle." ;;
+        esac
+        if [ "$MODE" != "check" ] && [ "$recorded" != "$fresh_hash" ]; then
+            case "$action" in
+                current|create|update)
+                    mkdir -p "$SECRETS_HOME/.deployed/$id"
+                    printf '%s' "$fresh_hash" > "$record" || warn "$id/$file: could not write $record" ;;
+            esac
         fi
     done
 done <<EOF
@@ -162,7 +206,12 @@ while IFS= read -r search_root; do
                     else
                         warn "$label: missing"
                     fi
-                elif link "$plain" "$target" "$SECRETS_HOME/backups/$name/$id"; then
+                elif backup="" && link "$plain" "$target" "$SECRETS_HOME/backups/$name/$id"; then
+                    # A writer that replaces the file by rename turns the link into a real file
+                    # and leaves the decrypted copy as it was; one that differs may hold new values.
+                    if [ -n "$backup" ] && ! cmp -s "$backup" "$plain"; then
+                        warn "$label: was a real file that differs from $plain; moved it to $backup and linked. If it held new values, copy them into $plain and re-encrypt it with hf-dotfiles-secrets."
+                    fi
                     success "$label: linked"
                 else
                     warn "$label: could not be linked"

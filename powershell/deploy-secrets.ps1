@@ -9,9 +9,10 @@
 # Decrypted files live in %USERPROFILE%\.agent-secrets\<skill>\ and are shared by all checkouts via symlinks.
 # An entry with no Marker belongs to a shipped skill, which reads its files from there and is never linked.
 # Idempotent. Never overwrites a real file without backing it up. A failed decrypt leaves the previous
-# decrypted copy in place. A decrypted copy that differs from the repo is kept, with a warning, when it
-# is newer than the encrypted file, and otherwise moved to %USERPROFILE%\.agent-secrets\backups\decrypted\
-# before the decrypt replaces it (decrypted-secret.ps1).
+# decrypted copy in place. A decrypted copy is replaced only when it still matches the last decrypt this
+# machine deployed, recorded in %USERPROFILE%\.agent-secrets\.deployed\; one with changes of its own is
+# kept, with a warning on every run (decrypted-secret.ps1). A real file displaced from a checkout that
+# differs from the decrypted copy is a warning too, naming its backup.
 
 param(
     [switch]$Check,
@@ -83,17 +84,29 @@ foreach ($skill in $skills) {
             continue
         }
         $label = "$($skill.Id)/$file"
-        $copy = Update-DecryptedSecret -Path $decrypted -Fresh $tmp -Encrypted $encrypted `
-            -BackupDir (Join-Path $secretsHome "backups\decrypted\$($skill.Id)") -Check:$Check
+        $record = Join-Path (Join-Path $secretsHome ".deployed\$($skill.Id)") "$file.sha256"
+        try {
+            $copy = Update-DecryptedSecret -Path $decrypted -Fresh $tmp -RecordPath $record -Check:$Check
+        } catch {
+            Remove-Item $tmp -ErrorAction SilentlyContinue
+            Warn "$label`: could not update $decrypted, left as it was: $($_.Exception.Message)"
+            continue
+        }
+        # The three that keep the copy are not drift: a deploy keeps it too, and only a person
+        # settles it, by re-encrypting the copy into the repo or deleting it.
+        $settle = "re-encrypt it into $encrypted with hf-dotfiles-secrets, or delete it to take the repo's"
         switch ($copy.Action) {
             'Current' { Ok "$label current" }
-            'Created' { Change "$label decrypted" }
-            'Updated' { Change "$label decrypted; the copy it replaced is in $($copy.BackupPath)" }
+            { $_ -in 'Created', 'Updated' } { Change "$label decrypted" }
             { $_ -in 'WouldCreate', 'WouldUpdate' } { $drift++; Warn "$label would be updated" }
-            # Not drift: deploying keeps the copy, and only a re-encrypt or a delete settles it.
-            'LocalNewer' {
-                Warn ("$label`: $decrypted differs from the repo and is newer than $encrypted, so it was kept. " +
-                    "Re-encrypt it into the repo with hf-dotfiles-secrets, or delete it to take the repo's.")
+            'LocalChanged' { Warn "$label`: $decrypted has changes the repo does not, so it was kept: $settle." }
+            'Conflict' {
+                Warn ("$label`: $decrypted and the repo have both changed since the last deploy, so it was kept. " +
+                    "Merge the two by hand: sops edit $encrypted with hf-dotfiles-secrets, or delete the copy to take the repo's.")
+            }
+            'Unrecorded' {
+                Warn ("$label`: $decrypted differs from the repo, and no earlier deploy recorded which side changed, " +
+                    "so it was kept. Compare them, then $settle.")
             }
             default { throw "Update-DecryptedSecret returned unknown action '$($copy.Action)' for $label" }
         }
@@ -139,7 +152,15 @@ foreach ($root in $roots) {
                 $backupDir = Join-Path $secretsHome "backups\$($dir.Name)\$($skill.Id)"
                 $link = Set-ManagedLink -Path $target -Source $source -BackupDir $backupDir
                 if ($link.Action -eq "AlreadyCorrect") { Ok $label; continue }
-                if ($link.BackupPath) { Change "$label`: moved existing file to $($link.BackupPath)" }
+                # A writer that replaces the file by rename (write a temp file, then move it over)
+                # turns the link into a real file and leaves the decrypted copy as it was. A backup
+                # that differs from the copy may hold new values, so it is a warning, not a change.
+                if ($link.BackupPath -and (Get-SecretHash $link.BackupPath) -ne (Get-SecretHash $source)) {
+                    Warn ("$label`: was a real file that differs from $source; moved it to $($link.BackupPath) and linked. " +
+                        "If it held new values, copy them into $source and re-encrypt it with hf-dotfiles-secrets.")
+                } elseif ($link.BackupPath) {
+                    Change "$label`: moved existing file to $($link.BackupPath)"
+                }
                 Change "$label`: linked"
             }
         }
