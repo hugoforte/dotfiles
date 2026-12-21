@@ -9,7 +9,10 @@
 # Decrypted files live in %USERPROFILE%\.agent-secrets\<skill>\ and are shared by all checkouts via symlinks.
 # An entry with no Marker belongs to a shipped skill, which reads its files from there and is never linked.
 # Idempotent. Never overwrites a real file without backing it up. A failed decrypt leaves the previous
-# decrypted copy in place.
+# decrypted copy in place. A decrypted copy is replaced only when it still matches the last decrypt this
+# machine deployed, recorded in %USERPROFILE%\.agent-secrets\.deployed\; one with changes of its own is
+# kept, with a warning on every run (decrypted-secret.ps1). A real file displaced from a checkout that
+# differs from the decrypted copy is a warning too, naming its backup.
 
 param(
     [switch]$Check,
@@ -21,6 +24,7 @@ $ErrorActionPreference = "Stop"
 
 . (Join-Path $PSScriptRoot "output.ps1")
 . (Join-Path $PSScriptRoot "managed-link.ps1")
+. (Join-Path $PSScriptRoot "decrypted-secret.ps1")
 . (Join-Path $PSScriptRoot "native.ps1")
 . (Join-Path $PSScriptRoot "overlays.ps1")
 
@@ -71,25 +75,47 @@ foreach ($skill in $skills) {
         $decrypted = Join-Path $outDir $file
         if (-not (Test-Path $encrypted)) { Warn "$($skill.Id)/$file missing from $($skill.SecretsDir)"; continue }
 
+        $label = "$($skill.Id)/$file"
         $tmp = "$decrypted.tmp"
+        # Plaintext a decrypt left where nothing reads it, warned about by name, never silently.
+        $tmpLeft = "$label`: could not remove the decrypt at $tmp, which holds plaintext; the next run removes it"
         if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
-        $decrypt = Invoke-Native sops decrypt --output $tmp $encrypted
-        if (-not $decrypt.Ok -or -not (Test-Path $tmp)) {
-            Remove-Item $tmp -ErrorAction SilentlyContinue
-            Warn "$($skill.Id)/$file failed to decrypt (is this machine a recipient in .sops.yaml?)"
+        # One an earlier run could not remove goes first; while it stays, sops cannot write there.
+        if (-not (Remove-DecryptTemp $tmp)) {
+            Warn "$label`: an earlier run left a decrypt at $tmp, which holds plaintext, and it still cannot be removed; skipped"
             continue
         }
-        $same = (Test-Path $decrypted) -and ((Get-FileHash $tmp).Hash -eq (Get-FileHash $decrypted).Hash)
-        if ($same) {
-            Remove-Item $tmp
-            Ok "$($skill.Id)/$file current"
-        } elseif ($Check) {
-            Remove-Item $tmp
-            $drift++
-            Warn "$($skill.Id)/$file would be updated"
-        } else {
-            Move-Item $tmp $decrypted -Force
-            Change "$($skill.Id)/$file decrypted"
+        $decrypt = Invoke-Native sops decrypt --output $tmp $encrypted
+        if (-not $decrypt.Ok -or -not (Test-Path $tmp)) {
+            if (-not (Remove-DecryptTemp $tmp)) { Warn $tmpLeft }
+            Warn "$label failed to decrypt (is this machine a recipient in .sops.yaml?)"
+            continue
+        }
+        $record = Join-Path (Join-Path $secretsHome ".deployed\$($skill.Id)") "$file.sha256"
+        try {
+            $copy = Update-DecryptedSecret -Path $decrypted -Fresh $tmp -RecordPath $record -Check:$Check
+        } catch {
+            Warn "$label`: could not update $decrypted, left as it was: $($_.Exception.Message)"
+            if (-not (Remove-DecryptTemp $tmp)) { Warn $tmpLeft }
+            continue
+        }
+        # The three that keep the copy are not drift: a deploy keeps it too, and only a person
+        # settles it, by re-encrypting the copy into the repo or deleting it.
+        $settle = "re-encrypt it into $encrypted with hf-dotfiles-secrets, or delete it to take the repo's"
+        switch ($copy.Action) {
+            'Current' { Ok "$label current" }
+            { $_ -in 'Created', 'Updated' } { Change "$label decrypted" }
+            { $_ -in 'WouldCreate', 'WouldUpdate' } { $drift++; Warn "$label would be updated" }
+            'LocalChanged' { Warn "$label`: $decrypted has changes the repo does not, so it was kept: $settle." }
+            'Conflict' {
+                Warn ("$label`: $decrypted and the repo have both changed since the last deploy, so it was kept. " +
+                    "Merge the two by hand: sops edit $encrypted with hf-dotfiles-secrets, or delete the copy to take the repo's.")
+            }
+            'Unrecorded' {
+                Warn ("$label`: $decrypted differs from the repo, and no earlier deploy recorded which side changed, " +
+                    "so it was kept. Compare them, then $settle.")
+            }
+            default { throw "Update-DecryptedSecret returned unknown action '$($copy.Action)' for $label" }
         }
     }
 }
@@ -133,7 +159,15 @@ foreach ($root in $roots) {
                 $backupDir = Join-Path $secretsHome "backups\$($dir.Name)\$($skill.Id)"
                 $link = Set-ManagedLink -Path $target -Source $source -BackupDir $backupDir
                 if ($link.Action -eq "AlreadyCorrect") { Ok $label; continue }
-                if ($link.BackupPath) { Change "$label`: moved existing file to $($link.BackupPath)" }
+                # A writer that replaces the file by rename (write a temp file, then move it over)
+                # turns the link into a real file and leaves the decrypted copy as it was. A backup
+                # that differs from the copy may hold new values, so it is a warning, not a change.
+                if ($link.BackupPath -and (Get-SecretHash $link.BackupPath) -ne (Get-SecretHash $source)) {
+                    Warn ("$label`: was a real file that differs from $source; moved it to $($link.BackupPath) and linked. " +
+                        "If it held new values, copy them into $source and re-encrypt it with hf-dotfiles-secrets.")
+                } elseif ($link.BackupPath) {
+                    Change "$label`: moved existing file to $($link.BackupPath)"
+                }
                 Change "$label`: linked"
             }
         }

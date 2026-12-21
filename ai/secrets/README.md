@@ -28,6 +28,9 @@ Safety properties of the deploy script:
 - Idempotent. Re-running changes nothing when everything is in place.
 - A real file found where a link should go is moved to `%USERPROFILE%\.agent-secrets\backups\<checkout>\<skill>\` (`~/.agent-secrets/backups/<checkout>/<skill>/` on a Mac), never left inside the checkout and never deleted.
 - A failed decrypt leaves the previous decrypted copy untouched.
+- A decrypted copy is never lost. Each deploy records the SHA-256 of the decrypt it put in place, or found already there, in `%USERPROFILE%\.agent-secrets\.deployed\<skill>\<file>.sha256` (`~/.agent-secrets/.deployed/` on a Mac). A copy that differs from the repo's decrypt is replaced only when it still matches that record, so only the repo changed (a rotation) and git history holds what it replaces. A copy with changes of its own (keys provisioned on this machine, say) is kept; so is one where both sides changed, and one with no record to tell by. Each of those warns on every run, `-Check` included, and exits 1 until the copy is re-encrypted into the repo ("Add or update a secret file") or deleted to take the repo's. They are not drift, since a deploy keeps them. File times play no part: re-encrypting for a new recipient, a fresh clone or a branch checkout rewrites an encrypted file without changing what it holds. Logs name files, never values.
+- Each decrypt goes to a temporary file beside the copy first (`<file>.tmp`, `<file>.XXXXXX` from `mktemp` on a Mac), and it is plaintext. One that cannot be removed (held open by a scanner, say) is warned about by name, and the next run removes any it finds before decrypting.
+- A real file where a checkout's link belongs that differs from the decrypted copy is backed up as above, and also warned about, naming the backup: a writer that replaces a file by rename (a temp file moved over it) turns the link into a real file and never reaches `.agent-secrets`, so the backup may hold new values.
 - `-Check` reports what would change and exits 1 on drift.
 - An overlay listed in `machine.local.psd1` that does not exist is an error on every run, not a skip.
 - `ai/install.sh --check` runs `check-encrypted.sh` for this repo and for each overlay's `ai/secrets/`; it fails if any file under `<skill>/` lacks SOPS metadata. `check-encrypted.sh <dir>` audits one directory.
@@ -68,6 +71,8 @@ sops edit ai/secrets/<skill>/.secrets.env
 ```
 
 New skill: add an entry to `registry.psd1`, encrypt its files as above, run `deploy-secrets.ps1`, commit.
+
+A secret written on a machine first, into `%USERPROFILE%\.agent-secrets\<skill>\`, goes into the repo the same way: encrypt that copy as above (it is the `/path/to/plain` file), commit and push. Until then each deploy keeps the copy and warns that it has changes the repo does not, so the sync log shows it on every run; once re-encrypted, the deploy finds it current. When the deploy says both changed, the repo moved on too (another machine's change, a rotation): `sops edit` the repo's file to hold both, then delete the copy, and the next deploy takes the merged file.
 
 A shipped skill (one under `ai/skills/`) has no checkout to link into. Give its entry only `Id` and `Files`; `deploy-secrets.ps1` decrypts the files to `%USERPROFILE%\.agent-secrets\<Id>\` and links nothing, and the skill reads them from there. Linking into `ai/skills/<name>/` instead would put plaintext inside this repo's checkout.
 

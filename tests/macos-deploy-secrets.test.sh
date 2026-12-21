@@ -76,6 +76,7 @@ run()    { (cd "$work" && sh "$repo/macos/deploy-secrets.sh" "$@" 2>&1); }
 check()  { run --check; }
 says()   { case "$1" in *"$2"*) echo y ;; *) echo n ;; esac; }
 exists() { if [ -e "$1" ] || [ -L "$1" ]; then echo y; else echo n; fi; }
+sha256_hex() { if command -v shasum > /dev/null 2>&1; then shasum -a 256 < "$1"; else sha256sum < "$1"; fi | cut -d' ' -f1; }
 
 secrets="$home/.agent-secrets"
 marker="$src/app/.claude/skills/db-query"
@@ -84,7 +85,8 @@ marker="$src/app/.claude/skills/db-query"
 
 printf 'DB=hand-copied\n' > "$marker/.secrets.env"
 out="$(run)"; rc=$?
-assert_eq "deploy succeeds" "0" "$rc"
+assert_eq "deploy warns about a real file it displaced that differs from the decrypt" "1" "$rc"
+assert_eq "and says where it went" "y" "$(says "$out" "app/.claude/skills/db-query/.secrets.env: was a real file that differs from $secrets/db-query/.secrets.env; moved it to $secrets/backups/app/db-query/.secrets.env.backup.")"
 assert_eq "a shipped skill's file is decrypted into ~/.agent-secrets" "TOKEN=shipped" "$(cat "$secrets/hf-tool/.secrets.env")"
 assert_eq "a project skill's file is decrypted there too" "DB=secret" "$(cat "$secrets/db-query/.secrets.env")"
 assert_eq "it is linked into the checkout whose origin matches" "$secrets/db-query/.secrets.env" "$(readlink "$marker/.secrets.env")"
@@ -115,6 +117,65 @@ assert_eq "--check says it would be updated" "y" "$(says "$out" "db-query/.secre
 assert_eq "--check leaves the old value in place" "DB=secret" "$(cat "$secrets/db-query/.secrets.env")"
 run > /dev/null
 assert_eq "deploy takes the new value" "DB=rotated" "$(cat "$marker/.secrets.env")"
+assert_eq "and records what it put in place" "$(sha256_hex "$secrets/db-query/.secrets.env")" "$(cat "$home/.agent-secrets/.deployed/db-query/.secrets.env.sha256")"
+
+# --- a decrypted copy with changes of its own ------------------------------------------------
+
+# Keys provisioned on this machine, not yet re-encrypted into the repo.
+encrypted_env="$personal/ai/secrets/db-query/.secrets.env"
+copy="$secrets/db-query/.secrets.env"
+printf 'DB=provisioned-here\n' > "$copy"
+out="$(check)"; rc=$?
+assert_eq "--check fails on a copy with changes the repo does not have" "1" "$rc"
+assert_eq "--check names it" "y" "$(says "$out" "db-query/.secrets.env: $copy has changes the repo does not, so it was kept")"
+assert_eq "--check does not count it as something a deploy would change" "n" "$(says "$out" "would change")"
+out="$(run)"; rc=$?
+assert_eq "a deploy fails on it too" "1" "$rc"
+assert_eq "and keeps the copy" "DB=provisioned-here" "$(cat "$copy")"
+assert_eq "and says to re-encrypt it" "y" "$(says "$out" "re-encrypt it into $encrypted_env with hf-dotfiles-secrets")"
+touch "$encrypted_env"
+run > /dev/null
+assert_eq "a deploy after the encrypted file is rewritten unchanged, as sops updatekeys does, keeps it too" "DB=provisioned-here" "$(cat "$copy")"
+
+printf 'ENC:DB=rotated-elsewhere\n' > "$encrypted_env"
+out="$(run)"; rc=$?
+assert_eq "when both changed, a deploy fails" "1" "$rc"
+assert_eq "and keeps the copy" "DB=provisioned-here" "$(cat "$copy")"
+assert_eq "and says both changed" "y" "$(says "$out" "and the repo have both changed since the last deploy")"
+
+printf 'ENC:DB=provisioned-here\n' > "$encrypted_env"
+out="$(run)"; rc=$?
+assert_eq "once the copy is re-encrypted the deploy is clean" "0" "$rc"
+printf 'ENC:DB=rotated\n' > "$encrypted_env"
+run > /dev/null
+assert_eq "and a later rotation is taken again" "DB=rotated" "$(cat "$copy")"
+
+rm "$home/.agent-secrets/.deployed/db-query/.secrets.env.sha256"
+printf 'DB=unknown\n' > "$copy"
+out="$(run)"; rc=$?
+assert_eq "a differing copy with no record fails the deploy" "1" "$rc"
+assert_eq "and is kept" "DB=unknown" "$(cat "$copy")"
+assert_eq "and says why" "y" "$(says "$out" "no earlier deploy recorded which side changed")"
+rm "$copy"
+out="$(run)"; rc=$?
+assert_eq "a deleted copy takes the repo's" "DB=rotated" "$(cat "$copy")"
+assert_eq "and the deploy is clean" "0" "$rc"
+
+# A decrypt a run left behind (killed between mktemp and the move, say) is plaintext nothing reads.
+printf 'DB=plaintext-left-behind\n' > "$copy.Ab12Cd"
+out="$(run)"; rc=$?
+assert_eq "a decrypt an earlier run left behind is removed" "n" "$(exists "$copy.Ab12Cd")"
+assert_eq "and the deploy is clean" "0" "$rc"
+assert_eq "and the copy is untouched" "DB=rotated" "$(cat "$copy")"
+
+# A writer that replaces the checkout's file by rename leaves a real file where the link was.
+rm "$marker/keys.local.json"
+printf '{"key":2}\n' > "$marker/keys.local.json"
+out="$(run)"; rc=$?
+assert_eq "a renamed-over link holding other values fails the deploy" "1" "$rc"
+set -- "$secrets/backups/app/db-query"/keys.local.json.backup.*
+assert_eq "and its values are in the backup it names" '{"key":2}' "$(cat "$1")"
+assert_eq "and the link is back" "$secrets/db-query/keys.local.json" "$(readlink "$marker/keys.local.json")"
 
 rm "$marker/keys.local.json"
 out="$(check)"; rc=$?
@@ -199,6 +260,32 @@ case "$(uname -s)" in
         run > /dev/null
         assert_eq "a decrypted file found readable by others is made its owner's alone" "rw-------" "$(ls -l "$secrets/db-query/.secrets.env" | cut -c2-10)"
         assert_eq "and so is ~/.agent-secrets" "rwx------" "$(ls -ld "$secrets" | cut -c2-10)"
+        printf 'DB=written-here\n' > "$secrets/db-query/.secrets.env"
+        chmod 644 "$secrets/db-query/.secrets.env"
+        run > /dev/null
+        assert_eq "a copy kept for changes of its own is made its owner's alone too" "rw-------" "$(ls -l "$secrets/db-query/.secrets.env" | cut -c2-10)"
+        assert_eq "and keeps what it holds" "DB=written-here" "$(cat "$secrets/db-query/.secrets.env")"
+        rm "$secrets/db-query/.secrets.env"
+        run > /dev/null
+        leftover="$secrets/db-query/.secrets.env.Zz9Yy8"
+        printf 'DB=plaintext-left-behind\n' > "$leftover"
+        chmod 500 "$secrets/db-query"
+        run > /dev/null
+        assert_eq "a leftover decrypt in a folder made read-only is still removed: a deploy reopens the folder first" "n" "$(exists "$leftover")"
+        chmod 700 "$secrets/db-query"
+
+        # The user immutable flag holds whatever the folder's mode, so the file cannot be removed.
+        # chflags is a BSD tool: on a Mac, yes; elsewhere this case is skipped.
+        if command -v chflags > /dev/null 2>&1; then
+            printf 'DB=plaintext-left-behind\n' > "$leftover"
+            chflags uchg "$leftover"
+            out="$(run)"; rc=$?
+            chflags nouchg "$leftover"
+            assert_eq "a leftover decrypt that cannot be removed fails the run" "1" "$rc"
+            assert_eq "and is named" "y" "$(says "$out" "could not remove the decrypt at $leftover")"
+            run > /dev/null
+            assert_eq "and the next run removes it" "n" "$(exists "$leftover")"
+        fi
         ;;
 esac
 
