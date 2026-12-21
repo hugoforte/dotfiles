@@ -34,6 +34,9 @@ function Update-DecryptedSecret {
         [Parameter(Mandatory)][string]$RecordPath,
         [switch]$Check
     )
+    # A failed step must stop here, whatever the caller's preference, or the record is written
+    # for a decrypt that never went in.
+    $ErrorActionPreference = 'Stop'
 
     $freshHash = Get-SecretHash $Fresh
     # A dangling link counts as no copy; Move-Item -Force then replaces it.
@@ -50,10 +53,21 @@ function Update-DecryptedSecret {
         elseif ($freshHash -eq $recorded) { 'LocalChanged' }
         else { 'Conflict' }
 
-    if ($action -in 'Created', 'Updated') {
-        Move-Item -LiteralPath $Fresh -Destination $Path -Force
-    } else {
-        Remove-Item -LiteralPath $Fresh
+    try {
+        if ($action -eq 'Updated') {
+            # Not Move-Item -Force: on Windows PowerShell 5.1 it deletes the copy before the move,
+            # and a move that then fails (the decrypt held open by a scanner, say) leaves no copy.
+            # File.Replace (Win32 ReplaceFile) leaves the copy where it was when it fails.
+            # [NullString]: PowerShell passes $null to a string parameter as "", which Replace rejects.
+            [IO.File]::Replace($Fresh, $Path, [NullString]::Value)
+        } elseif ($action -eq 'Created') {
+            Move-Item -LiteralPath $Fresh -Destination $Path -Force
+        } else {
+            Remove-Item -LiteralPath $Fresh
+        }
+    } catch {
+        Remove-Item -LiteralPath $Fresh -ErrorAction SilentlyContinue
+        throw
     }
     if (-not $Check -and $action -in 'Current', 'Created', 'Updated' -and $recorded -ne $freshHash) {
         $recordDir = Split-Path $RecordPath -Parent

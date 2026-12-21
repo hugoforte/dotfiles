@@ -97,6 +97,19 @@ Describe 'Update-DecryptedSecret' {
             [IO.File]::ReadAllText($record) | Should -Be (Get-TextHash 'DB=rotated')
         }
 
+        It 'keeps the copy when the decrypt cannot be moved over it' {
+            New-TextFile $fresh 'DB=rotated' | Out-Null
+            # Open without FileShare.Delete, as a scanner may hold a new file: it cannot be renamed.
+            $lock = [IO.File]::Open($fresh, 'Open', 'Read', 'Read')
+            try {
+                { Update-DecryptedSecret -Path $copy -Fresh $fresh -RecordPath $record } | Should -Throw
+            } finally { $lock.Dispose() }
+
+            [IO.File]::ReadAllText($copy) | Should -Be 'DB=before-rotation'
+            [IO.File]::ReadAllText($record) | Should -Be (Get-TextHash 'DB=before-rotation')
+            Remove-Item -LiteralPath $fresh -ErrorAction SilentlyContinue
+        }
+
         It 'with -Check, says it would update and changes nothing' {
             (Invoke-Update 'DB=rotated' -Check).Action | Should -Be 'WouldUpdate'
 
