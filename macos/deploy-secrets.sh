@@ -57,6 +57,18 @@ sha256_of() {
     printf '%s' "${sha_line%% *}"
 }
 
+# drop_tmp <file>: remove a decrypt's temporary file, plaintext, and warn by name when it stays.
+# The next run removes any it finds before decrypting.
+drop_tmp() {
+    rm -f "$1" 2> /dev/null
+    [ ! -e "$1" ] || warn "could not remove the decrypt at $1, which holds plaintext; the next run removes it"
+}
+
+# The decrypt in flight, removed if the run is stopped before it is moved into place.
+tmp=""
+trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+trap 'exit 130' INT TERM
+
 # --- Preconditions -------------------------------------------------------------------------------
 
 command -v sops > /dev/null 2>&1 || die "sops not found. Install with: brew install sops"
@@ -88,13 +100,19 @@ while IFS="$FS" read -r id marker remote files registry; do
         mkdir -p "$SECRETS_HOME/$id"
         # umask covers what is made now; a folder made by hand earlier is closed here too.
         [ "$MODE" = "check" ] || chmod 700 "$SECRETS_HOME" "$SECRETS_HOME/$id"
+        # Decrypts an earlier run left behind: mktemp names, never a file the registry lists.
+        for leftover in "$decrypted".??????; do
+            [ -f "$leftover" ] || continue
+            case " $files " in *" ${leftover##*/} "*) continue ;; esac
+            drop_tmp "$leftover"
+        done
         # A name of its own, so a sync and a deploy run by hand never write the same file.
         if ! tmp="$(mktemp "$decrypted.XXXXXX")"; then
             warn "$id/$file: could not make a temporary file in $SECRETS_HOME/$id"
             continue
         fi
         if ! sops decrypt --output "$tmp" "$encrypted" > /dev/null 2>&1 || [ ! -s "$tmp" ]; then
-            rm -f "$tmp"
+            drop_tmp "$tmp"
             warn "$id/$file failed to decrypt (is this machine a recipient in .sops.yaml?)"
             continue
         fi
@@ -104,7 +122,7 @@ while IFS="$FS" read -r id marker remote files registry; do
         recorded=""
         [ -f "$record" ] && recorded="$(cat "$record")"
         if ! fresh_hash="$(sha256_of "$tmp")" || [ -z "$fresh_hash" ]; then
-            rm -f "$tmp"
+            drop_tmp "$tmp"
             warn "$id/$file: could not hash the decrypt, so $decrypted was left as it was"
             continue
         fi
@@ -130,29 +148,29 @@ while IFS="$FS" read -r id marker remote files registry; do
         [ "$MODE" = "check" ] || [ ! -f "$decrypted" ] || chmod 600 "$decrypted"
         case "$action" in
             current)
-                rm -f "$tmp"
+                drop_tmp "$tmp"
                 success "$id/$file current" ;;
             create|update)
                 if [ "$MODE" = "check" ]; then
-                    rm -f "$tmp"
+                    drop_tmp "$tmp"
                     DRIFT=$((DRIFT + 1))
                     warn "$id/$file would be updated"
                     continue
                 fi
                 if ! mv -f "$tmp" "$decrypted"; then
-                    rm -f "$tmp"
+                    drop_tmp "$tmp"
                     warn "$id/$file: could not move the decrypt into $decrypted, left as it was"
                     continue
                 fi
                 success "$id/$file decrypted" ;;
             local)
-                rm -f "$tmp"
+                drop_tmp "$tmp"
                 warn "$id/$file: $decrypted has changes the repo does not, so it was kept: $settle." ;;
             conflict)
-                rm -f "$tmp"
+                drop_tmp "$tmp"
                 warn "$id/$file: $decrypted and the repo have both changed since the last deploy, so it was kept. Merge the two by hand: sops edit $encrypted with hf-dotfiles-secrets, or delete the copy to take the repo's." ;;
             unrecorded)
-                rm -f "$tmp"
+                drop_tmp "$tmp"
                 warn "$id/$file: $decrypted differs from the repo, and no earlier deploy recorded which side changed, so it was kept. Compare them, then $settle." ;;
         esac
         if [ "$MODE" != "check" ] && [ "$recorded" != "$fresh_hash" ]; then

@@ -19,8 +19,20 @@
 # checkout rewrites the encrypted file without changing what it holds for this copy.
 #
 # Returns a result rather than printing one. Action is one of Current, Created, Updated,
-# LocalChanged, Conflict, Unrecorded, WouldCreate, WouldUpdate. $Fresh is always consumed: moved
-# into place or removed. -Check writes nothing, the record included.
+# LocalChanged, Conflict, Unrecorded, WouldCreate, WouldUpdate. $Fresh is moved into place or
+# removed; when that fails the function throws, and $Fresh may still be there if it is locked.
+# -Check writes nothing, the record included.
+
+# Removes a decrypt's temporary file, plaintext, and returns whether it is gone. A file held open
+# without FileShare.Delete (a scanner reading a new file, say) cannot be removed; the caller warns
+# by name and the next run tries again, since it removes any it finds before decrypting.
+function Remove-DecryptTemp {
+    param([Parameter(Mandatory)][string]$Path)
+    if (Test-Path -LiteralPath $Path) {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    }
+    return -not (Test-Path -LiteralPath $Path)
+}
 
 function Get-SecretHash {
     param([Parameter(Mandatory)][string]$Path)
@@ -66,7 +78,8 @@ function Update-DecryptedSecret {
             Remove-Item -LiteralPath $Fresh
         }
     } catch {
-        Remove-Item -LiteralPath $Fresh -ErrorAction SilentlyContinue
+        # Whether it went is the caller's to check (Remove-DecryptTemp) and warn about.
+        Remove-DecryptTemp $Fresh | Out-Null
         throw
     }
     if (-not $Check -and $action -in 'Current', 'Created', 'Updated' -and $recorded -ne $freshHash) {

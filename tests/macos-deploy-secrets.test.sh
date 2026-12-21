@@ -161,6 +161,13 @@ out="$(run)"; rc=$?
 assert_eq "a deleted copy takes the repo's" "DB=rotated" "$(cat "$copy")"
 assert_eq "and the deploy is clean" "0" "$rc"
 
+# A decrypt a run left behind (killed between mktemp and the move, say) is plaintext nothing reads.
+printf 'DB=plaintext-left-behind\n' > "$copy.Ab12Cd"
+out="$(run)"; rc=$?
+assert_eq "a decrypt an earlier run left behind is removed" "n" "$(exists "$copy.Ab12Cd")"
+assert_eq "and the deploy is clean" "0" "$rc"
+assert_eq "and the copy is untouched" "DB=rotated" "$(cat "$copy")"
+
 # A writer that replaces the checkout's file by rename leaves a real file where the link was.
 rm "$marker/keys.local.json"
 printf '{"key":2}\n' > "$marker/keys.local.json"
@@ -260,6 +267,14 @@ case "$(uname -s)" in
         assert_eq "and keeps what it holds" "DB=written-here" "$(cat "$secrets/db-query/.secrets.env")"
         rm "$secrets/db-query/.secrets.env"
         run > /dev/null
+        printf 'DB=plaintext-left-behind\n' > "$secrets/db-query/.secrets.env.Zz9Yy8"
+        chmod 500 "$secrets/db-query"
+        out="$(run)"; rc=$?
+        chmod 700 "$secrets/db-query"
+        assert_eq "a leftover decrypt that cannot be removed fails the run" "1" "$rc"
+        assert_eq "and is named" "y" "$(says "$out" "could not remove the decrypt at $secrets/db-query/.secrets.env.Zz9Yy8")"
+        run > /dev/null
+        assert_eq "and the next run removes it" "n" "$(exists "$secrets/db-query/.secrets.env.Zz9Yy8")"
         ;;
 esac
 

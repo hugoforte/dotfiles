@@ -26,6 +26,42 @@ BeforeAll {
     }
 }
 
+Describe 'Remove-DecryptTemp' {
+
+    BeforeEach {
+        $work = New-WorkDir
+        $tmp = New-TextFile (Join-Path $work '.secrets.env.tmp') 'DB=plaintext'
+    }
+
+    It 'removes a decrypt left behind and says so' {
+        Remove-DecryptTemp $tmp | Should -BeTrue
+
+        Test-Path -LiteralPath $tmp | Should -BeFalse
+    }
+
+    It 'says plaintext is left when the file stays locked, so the caller can warn' {
+        $lock = [IO.File]::Open($tmp, 'Open', 'Read', 'Read')
+        try {
+            Remove-DecryptTemp $tmp | Should -BeFalse
+            Test-Path -LiteralPath $tmp | Should -BeTrue
+        } finally { $lock.Dispose() }
+    }
+
+    It 'removes it on the next run, once the lock is gone' {
+        $lock = [IO.File]::Open($tmp, 'Open', 'Read', 'Read')
+        try { Remove-DecryptTemp $tmp | Out-Null } finally { $lock.Dispose() }
+
+        Remove-DecryptTemp $tmp | Should -BeTrue
+        Test-Path -LiteralPath $tmp | Should -BeFalse
+    }
+
+    It 'is satisfied when there is nothing to remove' {
+        Remove-Item -LiteralPath $tmp
+
+        Remove-DecryptTemp $tmp | Should -BeTrue
+    }
+}
+
 Describe 'Update-DecryptedSecret' {
 
     BeforeEach {
@@ -107,7 +143,10 @@ Describe 'Update-DecryptedSecret' {
 
             [IO.File]::ReadAllText($copy) | Should -Be 'DB=before-rotation'
             [IO.File]::ReadAllText($record) | Should -Be (Get-TextHash 'DB=before-rotation')
-            Remove-Item -LiteralPath $fresh -ErrorAction SilentlyContinue
+            # Locked through the function's own cleanup, so it is the caller's to warn about and
+            # sweep on the next run (Remove-DecryptTemp, above).
+            Test-Path -LiteralPath $fresh | Should -BeTrue
+            Remove-DecryptTemp $fresh | Should -BeTrue
         }
 
         It 'with -Check, says it would update and changes nothing' {

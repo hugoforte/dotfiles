@@ -75,21 +75,28 @@ foreach ($skill in $skills) {
         $decrypted = Join-Path $outDir $file
         if (-not (Test-Path $encrypted)) { Warn "$($skill.Id)/$file missing from $($skill.SecretsDir)"; continue }
 
+        $label = "$($skill.Id)/$file"
         $tmp = "$decrypted.tmp"
+        # Plaintext a decrypt left where nothing reads it, warned about by name, never silently.
+        $tmpLeft = "$label`: could not remove the decrypt at $tmp, which holds plaintext; the next run removes it"
         if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
-        $decrypt = Invoke-Native sops decrypt --output $tmp $encrypted
-        if (-not $decrypt.Ok -or -not (Test-Path $tmp)) {
-            Remove-Item $tmp -ErrorAction SilentlyContinue
-            Warn "$($skill.Id)/$file failed to decrypt (is this machine a recipient in .sops.yaml?)"
+        # One an earlier run could not remove goes first; while it stays, sops cannot write there.
+        if (-not (Remove-DecryptTemp $tmp)) {
+            Warn "$label`: an earlier run left a decrypt at $tmp, which holds plaintext, and it still cannot be removed; skipped"
             continue
         }
-        $label = "$($skill.Id)/$file"
+        $decrypt = Invoke-Native sops decrypt --output $tmp $encrypted
+        if (-not $decrypt.Ok -or -not (Test-Path $tmp)) {
+            if (-not (Remove-DecryptTemp $tmp)) { Warn $tmpLeft }
+            Warn "$label failed to decrypt (is this machine a recipient in .sops.yaml?)"
+            continue
+        }
         $record = Join-Path (Join-Path $secretsHome ".deployed\$($skill.Id)") "$file.sha256"
         try {
             $copy = Update-DecryptedSecret -Path $decrypted -Fresh $tmp -RecordPath $record -Check:$Check
         } catch {
-            Remove-Item $tmp -ErrorAction SilentlyContinue
             Warn "$label`: could not update $decrypted, left as it was: $($_.Exception.Message)"
+            if (-not (Remove-DecryptTemp $tmp)) { Warn $tmpLeft }
             continue
         }
         # The three that keep the copy are not drift: a deploy keeps it too, and only a person
