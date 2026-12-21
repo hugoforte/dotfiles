@@ -267,14 +267,25 @@ case "$(uname -s)" in
         assert_eq "and keeps what it holds" "DB=written-here" "$(cat "$secrets/db-query/.secrets.env")"
         rm "$secrets/db-query/.secrets.env"
         run > /dev/null
-        printf 'DB=plaintext-left-behind\n' > "$secrets/db-query/.secrets.env.Zz9Yy8"
+        leftover="$secrets/db-query/.secrets.env.Zz9Yy8"
+        printf 'DB=plaintext-left-behind\n' > "$leftover"
         chmod 500 "$secrets/db-query"
-        out="$(run)"; rc=$?
-        chmod 700 "$secrets/db-query"
-        assert_eq "a leftover decrypt that cannot be removed fails the run" "1" "$rc"
-        assert_eq "and is named" "y" "$(says "$out" "could not remove the decrypt at $secrets/db-query/.secrets.env.Zz9Yy8")"
         run > /dev/null
-        assert_eq "and the next run removes it" "n" "$(exists "$secrets/db-query/.secrets.env.Zz9Yy8")"
+        assert_eq "a leftover decrypt in a folder made read-only is still removed: a deploy reopens the folder first" "n" "$(exists "$leftover")"
+        chmod 700 "$secrets/db-query"
+
+        # The user immutable flag holds whatever the folder's mode, so the file cannot be removed.
+        # chflags is a BSD tool: on a Mac, yes; elsewhere this case is skipped.
+        if command -v chflags > /dev/null 2>&1; then
+            printf 'DB=plaintext-left-behind\n' > "$leftover"
+            chflags uchg "$leftover"
+            out="$(run)"; rc=$?
+            chflags nouchg "$leftover"
+            assert_eq "a leftover decrypt that cannot be removed fails the run" "1" "$rc"
+            assert_eq "and is named" "y" "$(says "$out" "could not remove the decrypt at $leftover")"
+            run > /dev/null
+            assert_eq "and the next run removes it" "n" "$(exists "$leftover")"
+        fi
         ;;
 esac
 
