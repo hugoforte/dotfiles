@@ -9,7 +9,9 @@
 # Decrypted files live in %USERPROFILE%\.agent-secrets\<skill>\ and are shared by all checkouts via symlinks.
 # An entry with no Marker belongs to a shipped skill, which reads its files from there and is never linked.
 # Idempotent. Never overwrites a real file without backing it up. A failed decrypt leaves the previous
-# decrypted copy in place.
+# decrypted copy in place. A decrypted copy that differs from the repo is kept, with a warning, when it
+# is newer than the encrypted file, and otherwise moved to %USERPROFILE%\.agent-secrets\backups\decrypted\
+# before the decrypt replaces it (decrypted-secret.ps1).
 
 param(
     [switch]$Check,
@@ -21,6 +23,7 @@ $ErrorActionPreference = "Stop"
 
 . (Join-Path $PSScriptRoot "output.ps1")
 . (Join-Path $PSScriptRoot "managed-link.ps1")
+. (Join-Path $PSScriptRoot "decrypted-secret.ps1")
 . (Join-Path $PSScriptRoot "native.ps1")
 . (Join-Path $PSScriptRoot "overlays.ps1")
 
@@ -79,17 +82,20 @@ foreach ($skill in $skills) {
             Warn "$($skill.Id)/$file failed to decrypt (is this machine a recipient in .sops.yaml?)"
             continue
         }
-        $same = (Test-Path $decrypted) -and ((Get-FileHash $tmp).Hash -eq (Get-FileHash $decrypted).Hash)
-        if ($same) {
-            Remove-Item $tmp
-            Ok "$($skill.Id)/$file current"
-        } elseif ($Check) {
-            Remove-Item $tmp
-            $drift++
-            Warn "$($skill.Id)/$file would be updated"
-        } else {
-            Move-Item $tmp $decrypted -Force
-            Change "$($skill.Id)/$file decrypted"
+        $label = "$($skill.Id)/$file"
+        $copy = Update-DecryptedSecret -Path $decrypted -Fresh $tmp -Encrypted $encrypted `
+            -BackupDir (Join-Path $secretsHome "backups\decrypted\$($skill.Id)") -Check:$Check
+        switch ($copy.Action) {
+            'Current' { Ok "$label current" }
+            'Created' { Change "$label decrypted" }
+            'Updated' { Change "$label decrypted; the copy it replaced is in $($copy.BackupPath)" }
+            { $_ -in 'WouldCreate', 'WouldUpdate' } { $drift++; Warn "$label would be updated" }
+            # Not drift: deploying keeps the copy, and only a re-encrypt or a delete settles it.
+            'LocalNewer' {
+                Warn ("$label`: $decrypted differs from the repo and is newer than $encrypted, so it was kept. " +
+                    "Re-encrypt it into the repo with hf-dotfiles-secrets, or delete it to take the repo's.")
+            }
+            default { throw "Update-DecryptedSecret returned unknown action '$($copy.Action)' for $label" }
         }
     }
 }

@@ -26,6 +26,9 @@ The procedures live in `ai/secrets/README.md` of the dotfiles repo. Read it firs
 | A credential changed | "Rotate a credential" |
 | Decrypt fails on this machine | this machine is not a recipient: "Add a machine" |
 | A stray real file was found where a link belongs | it was moved to `%USERPROFILE%\.agent-secrets\backups\`; compare before discarding |
+| You wrote or provisioned a secret on this machine, in `%USERPROFILE%\.agent-secrets\<skill>\` | re-encrypt that copy into the repo now: "Add or update a secret file" |
+| Deploy says a copy "differs from the repo and is newer", and kept it | the same: re-encrypt it, or delete it only once you know the repo's is the one to keep |
+| Deploy replaced a copy and named a backup under `backups\decrypted\` | the repo's value won; compare the backup with it before discarding |
 
 ## Verifying
 

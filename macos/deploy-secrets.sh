@@ -11,7 +11,10 @@
 # ~/.agent-secrets/<skill>/, readable by its owner alone. An entry with no Marker belongs to a
 # shipped skill, which reads its files from there and is never linked. Idempotent. A real file
 # where a link goes is moved to ~/.agent-secrets/backups/, never left in the checkout. A failed
-# decrypt leaves the previous decrypted copy in place. Any warning exits 1.
+# decrypt leaves the previous decrypted copy in place. A decrypted copy that differs from the repo
+# is kept, with a warning, when it is newer than the encrypted file, and otherwise moved to
+# ~/.agent-secrets/backups/decrypted/<skill>/ before the decrypt replaces it
+# (powershell/decrypted-secret.ps1 says why). Any warning exits 1.
 #
 # The registries are read by awk, so an entry must put each key on a line of its own with a
 # quoted value, Files as one @(...) on one line, as every registry here does, and a Remote beside
@@ -91,10 +94,24 @@ while IFS="$FS" read -r id marker remote files registry; do
             rm -f "$tmp"
             [ "$MODE" = "check" ] || chmod 600 "$decrypted"
             success "$id/$file current"
+        elif [ -f "$decrypted" ] && [ "$decrypted" -nt "$encrypted" ]; then
+            # Written here after the repo's file was last encrypted or pulled, such as keys
+            # provisioned on this machine: the repo is the stale side. Not drift, since a
+            # deploy keeps it; only a re-encrypt or a delete settles it.
+            rm -f "$tmp"
+            warn "$id/$file: $decrypted differs from the repo and is newer than $encrypted, so it was kept. Re-encrypt it into the repo with hf-dotfiles-secrets, or delete it to take the repo's."
         elif [ "$MODE" = "check" ]; then
             rm -f "$tmp"
             DRIFT=$((DRIFT + 1))
             warn "$id/$file would be updated"
+        elif [ -f "$decrypted" ]; then
+            if move_aside "$decrypted" "$SECRETS_HOME/backups/decrypted/$id"; then
+                mv -f "$tmp" "$decrypted"
+                success "$id/$file decrypted; the copy it replaced is in $backup"
+            else
+                rm -f "$tmp"
+                warn "$id/$file: could not back up the copy it would replace, so it was kept"
+            fi
         else
             mv -f "$tmp" "$decrypted"
             success "$id/$file decrypted"

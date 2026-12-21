@@ -115,6 +115,32 @@ assert_eq "--check says it would be updated" "y" "$(says "$out" "db-query/.secre
 assert_eq "--check leaves the old value in place" "DB=secret" "$(cat "$secrets/db-query/.secrets.env")"
 run > /dev/null
 assert_eq "deploy takes the new value" "DB=rotated" "$(cat "$marker/.secrets.env")"
+set -- "$secrets/backups/decrypted/db-query"/.secrets.env.backup.*
+assert_eq "after moving the copy it replaced to the backups" "DB=secret" "$(cat "$1")"
+
+# --- a decrypted copy newer than the repo ----------------------------------------------------
+
+# Keys provisioned on this machine after the repo's file was last encrypted or pulled.
+encrypted_env="$personal/ai/secrets/db-query/.secrets.env"
+touch -t 202001010000 "$encrypted_env"
+printf 'DB=provisioned-here\n' > "$secrets/db-query/.secrets.env"
+out="$(check)"; rc=$?
+assert_eq "--check fails on a copy newer than the repo" "1" "$rc"
+assert_eq "--check says it is newer" "y" "$(says "$out" "db-query/.secrets.env: $secrets/db-query/.secrets.env differs from the repo and is newer")"
+out="$(run)"; rc=$?
+assert_eq "a deploy fails on it too" "1" "$rc"
+assert_eq "and keeps the copy" "DB=provisioned-here" "$(cat "$secrets/db-query/.secrets.env")"
+assert_eq "and says to re-encrypt it" "y" "$(says "$out" "Re-encrypt it into the repo with hf-dotfiles-secrets")"
+assert_eq "and does not count it as something a deploy would change" "n" "$(says "$out" "would change")"
+out="$(run)"; rc=$?
+assert_eq "a second deploy keeps it too" "DB=provisioned-here" "$(cat "$secrets/db-query/.secrets.env")"
+printf 'ENC:DB=provisioned-here\n' > "$encrypted_env"
+out="$(run)"; rc=$?
+assert_eq "once it is re-encrypted the deploy is clean" "0" "$rc"
+printf 'ENC:DB=rotated\n' > "$encrypted_env"
+touch -t 202001010000 "$secrets/db-query/.secrets.env"
+run > /dev/null
+assert_eq "and a copy older than the repo takes the decrypt" "DB=rotated" "$(cat "$secrets/db-query/.secrets.env")"
 
 rm "$marker/keys.local.json"
 out="$(check)"; rc=$?

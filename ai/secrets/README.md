@@ -28,6 +28,7 @@ Safety properties of the deploy script:
 - Idempotent. Re-running changes nothing when everything is in place.
 - A real file found where a link should go is moved to `%USERPROFILE%\.agent-secrets\backups\<checkout>\<skill>\` (`~/.agent-secrets/backups/<checkout>/<skill>/` on a Mac), never left inside the checkout and never deleted.
 - A failed decrypt leaves the previous decrypted copy untouched.
+- A decrypted copy is never lost. One that differs from the repo's decrypt and is newer than the encrypted file (keys provisioned on this machine, say, written there directly or through a checkout's link) is kept, and every run, `-Check` included, warns and exits 1 until it is re-encrypted into the repo ("Add or update a secret file") or deleted to take the repo's. One that is older, because the repo moved on (a rotation pulled since), is moved to `%USERPROFILE%\.agent-secrets\backups\decrypted\<skill>\` (`~/.agent-secrets/backups/decrypted/<skill>/` on a Mac) before the decrypt replaces it. "Newer" compares the files' modification times: git sets the encrypted file's when a pull or checkout writes it, and `sops encrypt` or `sops edit` when it is re-encrypted. Logs name files, never values.
 - `-Check` reports what would change and exits 1 on drift.
 - An overlay listed in `machine.local.psd1` that does not exist is an error on every run, not a skip.
 - `ai/install.sh --check` runs `check-encrypted.sh` for this repo and for each overlay's `ai/secrets/`; it fails if any file under `<skill>/` lacks SOPS metadata. `check-encrypted.sh <dir>` audits one directory.
@@ -68,6 +69,8 @@ sops edit ai/secrets/<skill>/.secrets.env
 ```
 
 New skill: add an entry to `registry.psd1`, encrypt its files as above, run `deploy-secrets.ps1`, commit.
+
+A secret written on a machine first, into `%USERPROFILE%\.agent-secrets\<skill>\`, goes into the repo the same way: encrypt that copy as above (it is the `/path/to/plain` file), commit and push. Until then each deploy keeps the copy and warns that it is newer than the repo, so the sync log shows it on every run; once re-encrypted, the deploy finds it current.
 
 A shipped skill (one under `ai/skills/`) has no checkout to link into. Give its entry only `Id` and `Files`; `deploy-secrets.ps1` decrypts the files to `%USERPROFILE%\.agent-secrets\<Id>\` and links nothing, and the skill reads them from there. Linking into `ai/skills/<name>/` instead would put plaintext inside this repo's checkout.
 

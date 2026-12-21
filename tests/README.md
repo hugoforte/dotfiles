@@ -39,6 +39,7 @@ testable yet:
 | `ai/secrets/check-encrypted.sh` | a pure function of a directory tree | #12 |
 | `powershell/managed-link.ps1` | three verbs, and both paths are arguments | #6 |
 | `powershell/authorized-keys.ps1` | two verbs, and both paths are arguments | this change |
+| `powershell/decrypted-secret.ps1` | `deploy-secrets.ps1`'s phase 1 verdict: the copy, the fresh decrypt, the encrypted file and the backup folder are arguments, so no sops runs and the file times are set by the test | this change |
 | `powershell/generated-file.ps1` | through `authorized-keys.ps1` and `aws-config.ps1`, whose tests drive it | #80 |
 | `powershell/aws-config.ps1` | the target and the roots are arguments | #80 |
 | `ai/helpers/aws-config.sh` | through `macos/setup.sh`, whose fixtures list the overlays | #80 |
