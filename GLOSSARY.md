@@ -121,7 +121,7 @@ A credential a skill needs, committed encrypted here or in an overlay. A project
 _Avoid_: credential, env file, secret (unqualified)
 
 **Recipient**:
-An age public key that can decrypt the secrets. Every machine is one, via its SSH key, and so is the recovery key held in the password manager.
+An age public key that can decrypt the secrets. Every machine is one, via its SSH key, and so is the recovery key, kept offline.
 _Avoid_: key holder, member
 
 **Marker**:
