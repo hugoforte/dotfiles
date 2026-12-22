@@ -117,7 +117,8 @@ while IFS="$FS" read -r id marker remote files registry; do
             continue
         fi
         # Which side changed, told by the record of the last decrypt put in place or found there:
-        # powershell/decrypted-secret.ps1 has the table and the reasons.
+        # powershell/decrypted-secret.ps1 has the table and the reasons. Unlike it, this compares
+        # every file by its bytes, a .json one included.
         record="$SECRETS_HOME/.deployed/$id/$file.sha256"
         recorded=""
         [ -f "$record" ] && recorded="$(cat "$record")"
