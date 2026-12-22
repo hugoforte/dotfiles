@@ -162,7 +162,8 @@ foreach ($root in $roots) {
                 # A writer that replaces the file by rename (write a temp file, then move it over)
                 # turns the link into a real file and leaves the decrypted copy as it was. A backup
                 # that differs from the copy may hold new values, so it is a warning, not a change.
-                if ($link.BackupPath -and (Get-SecretHash $link.BackupPath) -ne (Get-SecretHash $source)) {
+                # A JSON file that differs only in spelling holds nothing new (Get-SecretDataHash).
+                if ($link.BackupPath -and -not (Test-SameSecretData $link.BackupPath $source -Name $file)) {
                     Warn ("$label`: was a real file that differs from $source; moved it to $($link.BackupPath) and linked. " +
                         "If it held new values, copy them into $source and re-encrypt it with hf-dotfiles-secrets.")
                 } elseif ($link.BackupPath) {
