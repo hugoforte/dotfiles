@@ -62,7 +62,8 @@ if [ ! -s "$work/new" ]; then
 fi
 count="$(grep -c '' "$work/new")"
 
-last_push="$(awk -F '\t' '$1 ~ /^[0-9]+$/ && $1 + 0 > last { last = $1 + 0 } END { printf "%.0f\n", last }' "$work/told")"
+# A time after now is no push: the clock was wrong then, and it would hold every push back until it.
+last_push="$(awk -F '\t' -v now="$NOW" '$1 ~ /^[0-9]+$/ && $1 + 0 > last && $1 + 0 <= now + 0 { last = $1 + 0 } END { printf "%.0f\n", last }' "$work/told")"
 if phone_push_too_early "$NOW" || [ $((NOW - last_push)) -lt $((PUSH_DAYS * 86400)) ]; then
     echo "$count new app upgrades to push; the last push was under $PUSH_DAYS days ago, or it is before $PHONE_PUSH_NOT_BEFORE:00"
     exit 0
@@ -91,7 +92,13 @@ if [ "$MODE" = "dry-run" ]; then
     exit 0
 fi
 
+# The record is written before the push, so that a disk or a folder that takes none stops the push:
+# one sent and not recorded would go again on every sync. It holds all of them, the ones cut from a
+# long push included, since the push pointed to the log for those. awk ends every line of the old one.
+{
+    awk 1 "$work/told" && awk -F '\t' -v now="$NOW" -v OFS='\t' '{ print now, $1, $3 }' "$work/new"
+} > "$TOLD.new" || die "could not write $TOLD"
+
 # Priority 2 is ntfy's low: no sound and no vibration.
-phone_push "$TITLE" 2 package "$work/body" || exit 0
-# All of them, the ones cut from a long push included: the push pointed to the log for those.
-awk -F '\t' -v now="$NOW" -v OFS='\t' '{ print now, $1, $3 }' "$work/new" >> "$TOLD" || die "could not write $TOLD"
+phone_push "$TITLE" 2 package "$work/body" || { rm -f "$TOLD.new"; exit 0; }
+mv -f "$TOLD.new" "$TOLD" || die "could not write $TOLD"

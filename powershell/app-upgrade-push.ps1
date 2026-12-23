@@ -70,24 +70,35 @@ function Invoke-AppUpgradePush {
 
     $told = @{}
     $lastPush = [long]0
+    $seconds = $Now.ToUnixTimeSeconds()
     foreach ($row in @(Read-AppUpgradeFile -Path $ToldPath -Header When, Id, Available)) {
         $told["$($row.Id)`t$($row.Available)"] = $true
-        if ($row.When -match '^\d{1,18}$') { $lastPush = [Math]::Max($lastPush, [long]$row.When) }
+        # A time after now is no push: the clock was wrong then, and it would hold every push back
+        # until it.
+        if ($row.When -match '^\d{1,18}$' -and [long]$row.When -le $seconds) { $lastPush = [Math]::Max($lastPush, [long]$row.When) }
     }
     $new = @(Read-AppUpgradeFile -Path $FoundPath -Header Id, Versions, Available |
         Where-Object { -not $told.ContainsKey("$($_.Id)`t$($_.Available)") })
     if (-not $new) { return [pscustomobject]@{ Lines = @('no new app upgrades to push'); Pushed = $false } }
 
-    $seconds = $Now.ToUnixTimeSeconds()
     if ($Now.ToLocalTime().Hour -lt $PhonePushNotBefore -or $seconds - $lastPush -lt $AppUpgradePushDays * 86400) {
         $line = "$($new.Count) new app upgrades to push; the last push was under $AppUpgradePushDays days ago, or it is before $($PhonePushNotBefore):00"
         return [pscustomobject]@{ Lines = @($line); Pushed = $false }
     }
 
+    # The record is written before the push, so that a disk or a folder that takes none stops the
+    # push: one sent and not recorded would go again on every sync.
+    $record = "$ToldPath.new"
+    if (-not $DryRun) {
+        $old = @(if (Test-Path -LiteralPath $ToldPath -PathType Leaf) { [IO.File]::ReadAllLines($ToldPath) })
+        [IO.File]::WriteAllLines($record, [string[]]($old + @($new | ForEach-Object { "$seconds`t$($_.Id)`t$($_.Available)" })))
+    }
     $sent = Publish-PhonePush -Push (Format-AppUpgradePush -Box $Box -Upgrade $new) -AlertConfig $AlertConfig `
         -SecretsHome $SecretsHome -Send $Send -DryRun:$DryRun
     if ($sent.Sent) {
-        [IO.File]::AppendAllLines($ToldPath, [string[]]@($new | ForEach-Object { "$seconds`t$($_.Id)`t$($_.Available)" }))
+        Move-Item -LiteralPath $record -Destination $ToldPath -Force
+    } elseif (-not $DryRun) {
+        Remove-Item -LiteralPath $record
     }
     return [pscustomobject]@{ Lines = $sent.Lines; Pushed = $sent.Sent }
 }

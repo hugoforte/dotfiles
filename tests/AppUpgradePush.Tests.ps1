@@ -79,6 +79,28 @@ Describe 'Invoke-AppUpgradePush' {
         $sent[1].Push.Body | Should -Be "Vendor.App: 3.1.0 -> 4.5.0`nVendor.New: 1 -> 2"
     }
 
+    It 'does not wait for a push recorded in the future, while the clock was wrong' {
+        [IO.File]::WriteAllText($told, "$($noon.AddDays(400).ToUnixTimeSeconds())`tVendor.Old`t1.0`n")
+
+        (Invoke-Push).Pushed | Should -BeTrue
+        Set-Found 'Vendor.App 3.1.0 4.5.0'
+        (Invoke-Push -At $noon.AddDays(1)).Pushed | Should -BeFalse
+    }
+
+    It 'records a push on lines of its own after a last line with no line end' {
+        [IO.File]::WriteAllText($told, "$($noon.AddDays(-30).ToUnixTimeSeconds())`tVendor.Old`t1.0")
+
+        $null = Invoke-Push
+        (Invoke-Push -At $noon.AddDays(30)).Lines | Should -Be 'no new app upgrades to push'
+    }
+
+    It 'does not send a push it could not record, since every sync would send it again' {
+        New-Item -ItemType Directory "$told.new" | Out-Null
+
+        { Invoke-Push } | Should -Throw
+        $sent.Count | Should -Be 0
+    }
+
     It 'pushes nothing before 08:00, and on a later sync that day' {
         (Invoke-Push -At (Get-LocalTime '2026-12-18 07:59')).Lines | Should -Match 'before 8:00$'
         $sent.Count | Should -Be 0
@@ -100,7 +122,7 @@ Describe 'Invoke-AppUpgradePush' {
 
         $refused.Pushed | Should -BeFalse
         $refused.Lines | Should -Be 'no push: https://ntfy.example.net/alerts answered 401 Unauthorized'
-        Test-Path -LiteralPath $told | Should -BeFalse
+        Test-Path -LiteralPath $told, "$told.new" | Should -Be @($false, $false)
         (Invoke-Push -At $noon.AddHours(4)).Pushed | Should -BeTrue
     }
 

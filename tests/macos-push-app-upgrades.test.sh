@@ -104,6 +104,30 @@ assert_eq "nothing goes before 08:00" "0 y" "$(sent) $(says "$out" "before 8:00"
 push $((-4 * 3600)) > /dev/null
 assert_eq "and it goes on a later sync that day" "1" "$(sent)"
 
+# A push recorded while the clock was wrong, and a line that a disk error made of another number.
+reset
+found "bruno 3.1.0 4.4.0"
+printf '%s\tjq\t1.8\n99999999999999999999999\tvlc\t3.1\n' "$((NOON + 400 * DAY))" > "$state/app-upgrades.told"
+push 0 > /dev/null
+assert_eq "a push recorded in the future holds nothing back" "1" "$(sent)"
+found "bruno 3.1.0 4.5.0"
+push $DAY > /dev/null
+assert_eq "and the 7 days count from the real one" "1" "$(sent)"
+
+reset
+found "bruno 3.1.0 4.4.0"
+printf '%s\tjq\t1.8' "$((NOON - 30 * DAY))" > "$state/app-upgrades.told"
+push 0 > /dev/null
+push $((30 * DAY)) > /dev/null
+assert_eq "a last line with no line end does not spoil the next record" "1" "$(sent)"
+
+reset
+mkdir "$state/app-upgrades.told.new"
+out="$(push 0)"; rc=$?
+assert_eq "a push that could not be recorded is not sent, since every sync would send it again" "0 1" "$(sent) $rc"
+assert_eq "and the log says why" "y" "$(says "$out" "[XX] could not write $state/app-upgrades.told")"
+rmdir "$state/app-upgrades.told.new"
+
 # --- Nothing to push, and pushes that cannot go --------------------------------------------------
 
 reset
@@ -119,7 +143,7 @@ printf 'curl: (22) The requested URL returned error: 401\n' > "$work/curl-answer
 out="$(push 0)"; rc=$?
 assert_eq "a refused push is no failure, and is logged with the answer" \
     "0no push: https://ntfy.example.net/alerts answered curl: (22) The requested URL returned error: 401" "$rc$out"
-assert_eq "and nothing is recorded" "n" "$([ -e "$state/app-upgrades.told" ] && echo y || echo n)"
+assert_eq "and nothing is recorded, or left behind" "app-upgrades.found" "$(ls "$state")"
 rm "$work/curl-answer"
 assert_eq "so the next sync pushes it" "pushed: 1 app upgrade on MACBOOK" "$(push 14400)"
 
