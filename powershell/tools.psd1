@@ -14,7 +14,7 @@
 #               counts as missing and is reinstalled at this version or newer
 #   Upgrade     optional, on an npm entry: $true to have the sync install npm's latest version
 #               whenever it is newer than the installed one, on the Mac too
-#   Configure  optional, not on a manual entry: a script, relative to the root of the repo whose
+#   Configure   optional, not on a manual entry: a script, relative to the root of the repo whose
 #               manifest declares it, run once the program is present to set it up, on every run,
 #               the sync's included. It takes -Check, changes only what has drifted, and exits
 #               non-zero on failure, or under -Check on drift

@@ -36,7 +36,8 @@ $failed = 0
 
 $result = New-ScriptResult -Name "upgrade-tools.ps1" -Quiet:$Quiet -PassThru:$PassThru
 
-if ($Daily -and (Test-Path $statePath) -and (Get-Content $statePath -Raw).Trim() -eq $today) {
+# Quoted, because Get-Content gives $null for a file a stopped run left empty.
+if ($Daily -and (Test-Path $statePath) -and "$(Get-Content $statePath -Raw)".Trim() -eq $today) {
     Ok "already checked for upgrades today"
     Exit-WithResult $result 0
 }

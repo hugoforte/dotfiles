@@ -195,6 +195,16 @@ Describe 'upgrade-tools.ps1' {
         (Invoke-Upgrade).Calls | Should -Not -BeNullOrEmpty
     }
 
+    It 'takes a state file left empty for no clean run, and does not fail on it' {
+        New-Item -ItemType Directory -Path (Join-Path $appData 'dotfiles') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $appData 'dotfiles\upgrades.state'), '')
+
+        $run = Invoke-Upgrade -Arguments '-Daily'
+
+        $run.Exit | Should -Be 0 -Because $run.Output
+        $run.Calls | Should -Not -BeNullOrEmpty
+    }
+
     It 'asks again under -Daily once the last clean run was on another day' {
         New-Item -ItemType Directory -Path (Join-Path $appData 'dotfiles') | Out-Null
         Set-Content -LiteralPath (Join-Path $appData 'dotfiles\upgrades.state') -Value '2020-01-01' -Encoding utf8
