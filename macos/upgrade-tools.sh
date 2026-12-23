@@ -85,8 +85,10 @@ version_lt() {
 # upgrade_marks <manifest>: the Id, Source and Unattended of every entry with Upgrade = $true,
 # tab-separated. It reads PowerShell's data syntax as far as a manifest uses it: comments, strings in
 # either quote, and nested @{ } and @( ), so neither the layout nor the order of the keys matters.
+# awk runs bytewise (LC_ALL=C) because macOS's substr gives single bytes, and in a UTF-8 locale a
+# match against one byte of a longer character, such as the BOM a manifest starts with, stops it.
 upgrade_marks() {
-    awk -v single="'" '
+    LC_ALL=C awk -v single="'" '
         function token(value) {
             if (expecting) field[depth, key] = value
             expecting = 0

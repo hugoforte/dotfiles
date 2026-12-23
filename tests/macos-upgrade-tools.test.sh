@@ -147,6 +147,29 @@ assert_eq "a mark counts in any layout and either quote, and one in a note or a 
 npm install -g double-quoted@4.10.0
 npm install -g id-last@4.10.0" "$(grep '^npm install' "$calls" | sed 's/ --.*//')"
 
+# Windows PowerShell needs a BOM to read non-ASCII text as UTF-8. A terminal has a UTF-8 locale, and
+# the LaunchAgent has none.
+{ printf '\357\273\277'; cat <<'EOF'; } > "$personal/powershell/tools.psd1"
+# Outils… déclarés
+@{ Tools = @(
+    <# café #>
+    @{ Note = 'naïve… Upgrade = $true'; Id = 'after-single'; Source = 'npm'; Upgrade = $true } # déjà
+    @{ Id = "after-double"; Note = "日本語"; Source = 'npm'; Upgrade = $true }
+    @{ Id = 'accented-off'; Source = 'npm'; Note = 'é' } # é Upgrade = $true
+) }
+EOF
+jq -n '[("after-single", "after-double", "accented-off") | {key: ., value: {version: "4.9.0"}}] | {dependencies: from_entries}' > "$work/globals.json"
+for locale in LC_ALL=en_US.UTF-8 LC_ALL=C none; do
+    (
+        unset LC_ALL LC_CTYPE LANG
+        [ "$locale" = "none" ] || export "${locale?}"
+        upgrade > /dev/null
+    )
+    assert_eq "a manifest with a BOM and non-ASCII text is read, locale $locale" \
+        "npm install -g after-single@4.10.0
+npm install -g after-double@4.10.0" "$(grep '^npm install' "$calls" | sed 's/ --.*//')"
+done
+
 printf "@{ Tools = @( @{ Id = 'attended'; Source = 'npm'; Unattended = \$false; Upgrade = \$true } ) }\n" > "$personal/powershell/tools.psd1"
 printf '{"dependencies":{"attended":{"version":"4.9.0"}}}\n' > "$work/globals.json"
 rm -f "$state"
