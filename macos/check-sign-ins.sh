@@ -16,15 +16,16 @@
 # (ai/claude/config-dirs, machines/<KEY>.config-dirs), each through `claude auth status --json`. A
 # claude-swap older than its MinVersion in powershell/tools.psd1 is not read, and the push says so;
 # so is a login it could not read, naming what failed, and the others are still read.
-# The push goes to the ntfy topic an overlay's ai/claude/sign-in-alerts names, with the token it
-# names from ~/.agent-secrets, which curl reads from its standard input, so it is never on a
-# command line. Needs jq. SIGN_IN_CHECK_NOW (seconds since 1970) stands in for the clock.
+# The push (ai/helpers/phone-push.sh) goes to the ntfy topic an overlay's ai/claude/sign-in-alerts
+# names, with the token it names from ~/.agent-secrets, which curl reads from its standard input, so
+# it is never on a command line. Needs jq. SIGN_IN_CHECK_NOW (seconds since 1970) stands in for the clock.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 . "$REPO/ai/helpers/output.sh"
 . "$REPO/ai/helpers/overlays.sh"
+. "$REPO/ai/helpers/phone-push.sh"
 
 MODE=check
 case "${1:-}" in
@@ -35,7 +36,6 @@ case "${1:-}" in
 esac
 
 WARN_DAYS=5
-NOT_BEFORE=8
 STATE="$HOME/Library/Application Support/dotfiles/sign-in-check"
 NOW="${SIGN_IN_CHECK_NOW:-$(date +%s)}"
 
@@ -218,55 +218,18 @@ else
         exit 0
     fi
     today="$(jq -rn --argjson now "$NOW" '$now | strflocaltime("%Y-%m-%d")')"
-    hour="$(jq -rn --argjson now "$NOW" '$now | strflocaltime("%H") | tonumber')"
-    if [ "$hour" -lt "$NOT_BEFORE" ] || [ "$(cat "$STATE" 2> /dev/null)" = "$today" ]; then
-        echo "sign-ins due; today's push already sent, or it is before $NOT_BEFORE:00"
+    if phone_push_too_early "$NOW" || [ "$(cat "$STATE" 2> /dev/null)" = "$today" ]; then
+        echo "sign-ins due; today's push already sent, or it is before $PHONE_PUSH_NOT_BEFORE:00"
         exit 0
     fi
 fi
 
 if [ "$MODE" = dry-run ]; then
-    echo "would push: $TITLE"
-    sed 's/^/  /' "$BODY"
+    phone_push_dry_run "$TITLE" "$BODY"
     exit 0
 fi
 
-# --- The push -----------------------------------------------------------------------------------
-
-config="$(overlay_sources ai/claude/sign-in-alerts)" || exit 1
-if [ -z "$config" ]; then
-    echo "no push: no overlay ships ai/claude/sign-in-alerts"
-    exit 0
-fi
-# value <key>: a key=value line's value in the config.
-value() { tr -d '\r' < "$config" | sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" | sed 's/[[:space:]]*$//' | head -n 1; }
-url="$(value url)"; secrets="$(value secrets)"; token_key="$(value token-key)"
-[ -n "$url" ] && [ -n "$secrets" ] && [ -n "$token_key" ] || die "$config: needs url, secrets and token-key"
-printf '%s\n' "$url" | grep -Eq '^https://[^/[:space:]]+/[A-Za-z0-9_-]{1,64}$' || die "$config: url '$url' is not https://<host>/<ntfy topic>"
-case "/$secrets/" in */../*|//*) die "$config: secrets '$secrets' is not a path under ~/.agent-secrets" ;; esac
-
-secrets_file="$HOME/.agent-secrets/$secrets"
-token="$(tr -d '\r' < "$secrets_file" 2> /dev/null | sed -n "s/^$token_key=//p" | head -n 1 | tr -d "\"'")"
-if ! printf '%s\n' "$token" | grep -Eqx 'tk_[a-z0-9]{29}'; then
-    echo "no push: no ntfy token $token_key in $secrets_file"
-    exit 0
-fi
-
-# Only a 2xx answer is a delivery: --fail passes a redirect, which curl does not follow here.
-if ! status="$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
-        curl -sS --max-time 15 --fail -K - -H "Title: $TITLE" -H "Priority: 4" -H "Tags: key" \
-            -H "Content-Type: text/plain; charset=utf-8" --data-binary "@$BODY" \
-            -o /dev/null -w '%{http_code}' "$url" 2> "$work/curl-error")"; then
-    answer="$(cat "$work/curl-error")"
-    echo "no push: $url answered ${answer:-nothing}"
-    exit 0
-fi
-token=""
-case "$status" in
-    2??) ;;
-    *) echo "no push: $url answered HTTP ${status:-nothing}"; exit 0 ;;
-esac
-echo "pushed: $TITLE"
+phone_push "$TITLE" 4 key "$BODY" || exit 0
 if [ "$MODE" = check ]; then
     mkdir -p "$(dirname "$STATE")" && printf '%s\n' "$today" > "$STATE" || die "could not write $STATE"
 fi

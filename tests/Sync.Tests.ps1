@@ -1,7 +1,8 @@
 # powershell/sync.ps1, run as the scheduled task runs it, against a dotfiles clone and an overlay
 # repo clone whose origins are bare repos under TestDrive:, so the pulls are real. The steps that
-# reach past the fixture (install-tools.ps1, upgrade-tools.ps1, deploy-secrets.ps1, the user PATH) are stubs, and
-# USERPROFILE and LOCALAPPDATA point into TestDrive:.
+# reach past the fixture (install-tools.ps1, upgrade-tools.ps1, app-upgrade-push.ps1,
+# deploy-secrets.ps1, the user PATH) are stubs, and USERPROFILE and LOCALAPPDATA point into
+# TestDrive:.
 
 BeforeAll {
     $repoRoot = Split-Path $PSScriptRoot -Parent
@@ -62,6 +63,13 @@ Describe 'sync.ps1' {
             "exit [int](Get-Content -LiteralPath '$upgradesExit')"
         )
         Set-Content -LiteralPath (Join-Path $seed 'powershell\sign-in-check.ps1') -Value 'function Invoke-SignInCheckHere { param($RepoPath) [pscustomobject]@{ Lines = @("sign-in me@example.com: ends 2027-01-10", "no sign-ins due") } }'
+        # Throws what the file beside it says, so a test can have it fail.
+        $pushError = Join-Path $TestDrive 'push-error.txt'
+        Set-Content -LiteralPath (Join-Path $seed 'powershell\app-upgrade-push.ps1') -Value @(
+            'function Invoke-AppUpgradePushHere { param($RepoPath)'
+            "    if (Test-Path -LiteralPath '$pushError') { throw (Get-Content -LiteralPath '$pushError') }"
+            '    [pscustomobject]@{ Lines = @("pushed: 2 app upgrades on DESK") } }'
+        )
         Set-Content -LiteralPath (Join-Path $seed 'powershell\user-path.ps1') -Value @(
             'function Get-ManagedUserPathEntries { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
             'function Get-UserPathKeep { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
@@ -186,9 +194,23 @@ static class Program {
         $syncLog.IndexOf('deploy-secrets.ps1 skipped') | Should -BeLessThan $syncLog.IndexOf('no sign-ins due')
     }
 
-    It 'runs the daily upgrades last, and logs the upgrade it made' {
+    It 'runs the daily upgrades after the other steps, and logs the upgrade it made' {
         $syncLog | Should -Match ([regex]::Escape('[..] upgraded a 1 -> 2, daily True'))
         $syncLog.IndexOf('no sign-ins due') | Should -BeLessThan $syncLog.IndexOf('upgraded a')
+    }
+
+    It 'pushes the app upgrades after that step, which finds them, and logs what it says' {
+        $syncLog | Should -Match 'pushed: 2 app upgrades on DESK'
+        $syncLog.IndexOf('upgraded a') | Should -BeLessThan $syncLog.IndexOf('pushed: 2 app upgrades')
+    }
+
+    It 'fails the sync when the app upgrades push cannot run, and logs why' {
+        Set-Content -LiteralPath $pushError -Value 'no token-key'
+        try { $failed = Invoke-Sync } finally { Remove-Item -LiteralPath $pushError }
+
+        $failed.Exit | Should -Be 1 -Because ($failed.Output -join "`n")
+        $failed.Log | Should -Match 'app upgrades push failed: no token-key'
+        $failed.Log | Should -Match 'sync finished, but the app upgrades push failed \(above\)'
     }
 
     It 'fails the sync when an upgrade fails, and logs which step it was' {

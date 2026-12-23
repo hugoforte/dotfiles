@@ -7,7 +7,8 @@
 #                                a marked entry with Unattended = $false
 #   upgrade-tools.ps1 -PassThru  also return the result object, for a caller that reads it
 #
-# A winget upgrade is never installed here: the app may be open with unsaved work.
+# A winget upgrade is never installed here: the app may be open with unsaved work. Unless -Check, the
+# ones found are saved for app-upgrade-push.ps1, which tells the phone.
 #
 # sync.ps1 calls this as -Daily -Quiet -PassThru, so the lookups cost one sync a day. Each has a
 # time limit, and one that fails (an offline machine) is a warning, not a failure, and is tried
@@ -129,6 +130,11 @@ if ($packages.Count) {
         if ($null -ne $upgrades) {
             foreach ($upgrade in $upgrades) { Todo "$($upgrade.Id): upgrade available, $($upgrade.Versions)" }
             if (-not $upgrades.Count) { Ok "no declared winget package has an upgrade" }
+            if (-not $Check) {
+                if (-not (Test-Path $stateDir)) { New-Item -ItemType Directory -Path $stateDir | Out-Null }
+                [IO.File]::WriteAllLines((Join-Path $stateDir "app-upgrades.found"),
+                    [string[]]@($upgrades | ForEach-Object { "$($_.Id)`t$($_.Versions)`t$($_.Available)" }))
+            }
         }
     } else {
         Warn "could not ask winget for upgrades: $(Get-Reason $list)"

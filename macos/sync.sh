@@ -4,9 +4,10 @@
 # the Mac in line with them: macos/setup.sh (the links, ~/.gitconfig-overlays, the Brewfiles only
 # when one changed, ai/install.sh), then the skill secrets when machine.local.psd1 declares
 # SearchRoots, then the "sign-ins due" push (macos/check-sign-ins.sh), then once a day the tool
-# upgrades (macos/upgrade-tools.sh). The Mac's counterpart of powershell/sync.ps1, run by the
-# LaunchAgent macos/install-sync-agent.sh installs (docs/adr/0009-a-launchagent-syncs-the-mac.md).
-# Safe unattended: fast-forward only, never commits or pushes.
+# upgrades (macos/upgrade-tools.sh), then the app upgrades push (macos/push-app-upgrades.sh). The
+# Mac's counterpart of powershell/sync.ps1, run by the LaunchAgent macos/install-sync-agent.sh
+# installs (docs/adr/0009-a-launchagent-syncs-the-mac.md). Safe unattended: fast-forward only,
+# never commits or pushes.
 #
 #   macos/sync.sh           log to ~/Library/Logs/dotfiles-sync.log and the terminal
 #   macos/sync.sh --quiet   log to the file alone, as the LaunchAgent runs it
@@ -149,8 +150,8 @@ fi
 printf '%s\n' "$out" | LC_ALL=C sed "s/$ESC\[[0-9;]*m//g" | while IFS= read -r line; do [ -z "$line" ] || log "  $line"; done
 
 # Upgrades: the npm tools marked Upgrade are upgraded, Homebrew's are only reported, once a day.
-# Last, because its lookups wait on the network. Every line it prints is kept, an upgrade it made
-# included, since nobody watched it.
+# Near the end, because its lookups wait on the network. Every line it prints is kept, an upgrade it
+# made included, since nobody watched it.
 if out="$(sh "$REPO/macos/upgrade-tools.sh" --daily 2>&1)"; then
     log "upgrade-tools.sh ok"
 else
@@ -158,6 +159,17 @@ else
     failed=1
 fi
 [ -z "$out" ] || log_result all "$out"
+
+# The app upgrades push (macos/push-app-upgrades.sh): what the step above last found and the phone
+# was not told, at most every 7 days, from 08:00. A push that cannot go is only logged, and tried
+# again on the next sync.
+if out="$(sh "$REPO/macos/push-app-upgrades.sh" 2>&1)"; then
+    log "push-app-upgrades.sh ok"
+else
+    log "push-app-upgrades.sh failed"
+    failed=1
+fi
+log_result all "$out"
 
 if [ "$failed" = "1" ]; then
     log "sync finished with failures (above)"

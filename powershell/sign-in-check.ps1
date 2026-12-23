@@ -9,12 +9,13 @@
 # (ai/claude/config-dirs, machines/<KEY>.config-dirs), each through `claude auth status --json`.
 # It only reads: it never signs anything in or out.
 #
-# The push goes to the ntfy topic an overlay's ai/claude/sign-in-alerts names, with a token from
-# the skill secrets, at most once a day and not before 08:00. Nothing it sends carries a token or a
-# sign-in link.
+# The push (phone-push.ps1) goes to the ntfy topic an overlay's ai/claude/sign-in-alerts names, with
+# a token from the skill secrets, at most once a day and not before 08:00. Nothing it sends carries
+# a token or a sign-in link.
+
+. (Join-Path $PSScriptRoot 'phone-push.ps1')
 
 $SignInWarnDays = 5
-$SignInPushNotBefore = 8
 
 # A timestamp as an instant, or $null for none.
 function ConvertTo-SignInInstant {
@@ -112,45 +113,6 @@ function Get-ClaudeConfigDirFromFile {
     }
 }
 
-# What an overlay's ai/claude/sign-in-alerts says, as key=value lines (# starts a comment):
-#   url        the ntfy topic's https address
-#   secrets    the secrets file under ~/.agent-secrets that holds the token
-#   token-key  the token's name in that file
-function Read-SignInAlertConfig {
-    param([Parameter(Mandatory)][string]$Path)
-
-    $values = @{}
-    foreach ($raw in [IO.File]::ReadAllLines($Path)) {
-        $line = $raw.Trim()
-        if (-not $line -or $line.StartsWith('#')) { continue }
-        $at = $line.IndexOf('=')
-        if ($at -lt 1) { throw "${Path}: '$line' is not key=value" }
-        $values[$line.Substring(0, $at).Trim()] = $line.Substring($at + 1).Trim()
-    }
-    foreach ($key in 'url', 'secrets', 'token-key') {
-        if (-not $values[$key]) { throw "${Path}: no $key" }
-    }
-    if ($values['url'] -notmatch '^https://[^/\s]+/[A-Za-z0-9_-]{1,64}$') {
-        throw "${Path}: url '$($values['url'])' is not https://<host>/<ntfy topic>"
-    }
-    if ($values['secrets'] -match '(^|[\\/])\.\.([\\/]|$)' -or [IO.Path]::IsPathRooted($values['secrets'])) {
-        throw "${Path}: secrets '$($values['secrets'])' is not a path under ~/.agent-secrets"
-    }
-    [pscustomobject]@{ Url = $values['url']; Secrets = $values['secrets']; TokenKey = $values['token-key'] }
-}
-
-# One value from a KEY=value secrets file, or $null when it has none.
-function Read-SignInSecret {
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Key)
-
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
-    foreach ($raw in [IO.File]::ReadAllLines($Path)) {
-        $line = $raw.Trim()
-        if ($line.StartsWith("$Key=")) { return $line.Substring($Key.Length + 1).Trim().Trim('"', "'") }
-    }
-    return $null
-}
-
 # Why a login needs signing in again, or $null when it does not yet: a failed refresh, being
 # signed out, or an end within WarnDays days, counted in this machine's calendar days.
 function Get-SignInReason {
@@ -203,7 +165,7 @@ function Format-SignInPush {
     $title = if ($Test) { "Sign-in check test on $Box" } else { "Sign-ins due on $Box" }
     $lines = foreach ($entry in $Due) { "${Box}: $($entry.Email), $($entry.Reason). Run: $($entry.Command)" }
     if (-not $lines) { $lines = @("${Box}: no Claude logins found") }
-    [pscustomobject]@{ Title = $title; Body = ($lines -join "`n") }
+    [pscustomobject]@{ Title = $title; Body = ($lines -join "`n"); Priority = '4'; Tags = 'key' }
 }
 
 # Whether today's push is still to send: not before NotBefore o'clock, and not when one was sent
@@ -212,21 +174,12 @@ function Test-SignInPushDue {
     param(
         [AllowNull()][AllowEmptyString()][string]$LastPush,
         [Parameter(Mandatory)][DateTimeOffset]$Now,
-        [int]$NotBefore = $SignInPushNotBefore
+        [int]$NotBefore = $PhonePushNotBefore
     )
 
     $local = $Now.ToLocalTime()
     if ($local.Hour -lt $NotBefore) { return $false }
     return ($LastPush -ne $local.ToString('yyyy-MM-dd'))
-}
-
-# Posts one push to ntfy: the token in the Authorization header only.
-function Send-SignInPush {
-    param([Parameter(Mandatory)][string]$Url, [Parameter(Mandatory)][string]$Token, [Parameter(Mandatory)]$Push)
-
-    $headers = @{ Authorization = "Bearer $Token"; Title = $Push.Title; Priority = '4'; Tags = 'key' }
-    Invoke-RestMethod -Method Post -Uri $Url -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($Push.Body)) `
-        -ContentType 'text/plain; charset=utf-8' -TimeoutSec 15 | Out-Null
 }
 
 # Runs a program with CLAUDE_CONFIG_DIR set for it alone, or unset when ConfigDir is empty, and
@@ -336,7 +289,7 @@ function Invoke-SignInCheck {
         [AllowEmptyCollection()][object[]]$Login = @(),
         [AllowNull()]$AlertConfig,
         [Parameter(Mandatory)][string]$SecretsHome,
-        [scriptblock]$Send = { param($Url, $Token, $Push) Send-SignInPush -Url $Url -Token $Token -Push $Push },
+        [scriptblock]$Send = { param($Url, $Token, $Push) Send-PhonePush -Url $Url -Token $Token -Push $Push },
         [switch]$Test,
         [switch]$DryRun
     )
@@ -356,35 +309,14 @@ function Invoke-SignInCheck {
     }
     $lastPush = if ($state) { "$($state.lastPush)" } else { '' }
     if (-not $Test -and -not (Test-SignInPushDue -LastPush $lastPush -Now $Now)) {
-        $lines.Add("sign-ins due; today's push already sent, or it is before $($SignInPushNotBefore):00")
+        $lines.Add("sign-ins due; today's push already sent, or it is before $($PhonePushNotBefore):00")
         return (& $result $false)
     }
 
-    $push = Format-SignInPush -Box $Box -Due $due -Test:$Test
-    if ($DryRun) {
-        $lines.Add("would push: $($push.Title)")
-        foreach ($line in $push.Body -split "`n") { $lines.Add("  $line") }
-        return (& $result $false)
-    }
-    if (-not $AlertConfig) {
-        $lines.Add('no push: no overlay ships ai/claude/sign-in-alerts')
-        return (& $result $false)
-    }
-    $secretsPath = Join-Path $SecretsHome $AlertConfig.Secrets
-    $token = Read-SignInSecret -Path $secretsPath -Key $AlertConfig.TokenKey
-    if ("$token" -cnotmatch '^tk_[a-z0-9]{29}$') {
-        $lines.Add("no push: no ntfy token $($AlertConfig.TokenKey) in $secretsPath")
-        return (& $result $false)
-    }
-    try {
-        & $Send $AlertConfig.Url $token $push
-    } catch {
-        $lines.Add("no push: $($AlertConfig.Url) answered $($_.Exception.Message)")
-        return (& $result $false)
-    } finally {
-        $token = $null
-    }
-    $lines.Add("pushed: $($push.Title)")
+    $sent = Publish-PhonePush -Push (Format-SignInPush -Box $Box -Due $due -Test:$Test) -AlertConfig $AlertConfig `
+        -SecretsHome $SecretsHome -Send $Send -DryRun:$DryRun
+    foreach ($line in $sent.Lines) { $lines.Add($line) }
+    if (-not $sent.Sent) { return (& $result $false) }
     if (-not $Test) {
         $dir = Split-Path -Parent $StatePath
         if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
@@ -425,8 +357,7 @@ function Invoke-SignInCheckHere {
     $set = Get-Overlays -RepoPath $RepoPath
     $configFiles = @(Get-OverlaySource -Set $set -Path 'ai/claude/config-dirs') + @(Get-OverlaySource -Set $set -Path 'machines/{KEY}.config-dirs')
     $dirs = @(Get-ClaudeConfigDirFromFile -Path $configFiles -HomePath $env:USERPROFILE)
-    $alertFile = @(Get-OverlaySource -Set $set -Path 'ai/claude/sign-in-alerts')
-    $alert = if ($alertFile) { Read-SignInAlertConfig -Path $alertFile[0] } else { $null }
+    $alert = Get-SignInAlertConfig -Set $set
     $minVersion = ((Import-PowerShellDataFile (Join-Path $PSScriptRoot 'tools.psd1')).Tools | Where-Object { $_.Id -eq 'claude-swap' }).MinVersion
     $fix = 'powershell -File "{0}"' -f (Join-Path $RepoPath 'powershell\install-cswap-task.ps1')
     $logins = @(Get-SignInLogin -Cswap (Find-SignInProgram 'cswap') -Claude (Find-SignInProgram 'claude') -ConfigDir $dirs `

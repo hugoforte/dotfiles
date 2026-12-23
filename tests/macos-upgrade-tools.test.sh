@@ -233,6 +233,17 @@ assert_eq "and does not update itself, but does fetch the current versions" "out
 assert_eq "an app that updated itself is reported at the version it is now" "y" "$(says "$out" "editor: upgrade available, 1.147.0 -> 1.151.1")"
 assert_eq "one whose own version Homebrew cannot read is reported with that doubt" "y" \
     "$(says "$out" "drive: upgrade available, 134.0.1 -> 135.0.1, unless it has updated itself since Homebrew installed it")"
+found="$(dirname "$state")/app-upgrades.found"
+assert_eq "the ones reported are saved for the phone push, the doubt in a short form" "jq|1.7 -> 1.8|1.8
+bruno|3.1.0 -> 4.4.0|4.4.0
+tapped|1.0 -> 1.1|1.1
+editor|1.147.0 -> 1.151.1|1.151.1
+drive|134.0.1 -> 135.0.1 (unless self-updated)|135.0.1" "$(tr '\t' '|' < "$found")"
+rm "$found"
+upgrade --check > /dev/null
+assert_eq "but not by --check" "n" "$([ -e "$found" ] && echo y || echo n)"
+upgrade > /dev/null
+cp "$found" "$work/found.saved"
 
 # --- failures ----------------------------------------------------------------------------------
 
@@ -240,6 +251,7 @@ rm -f "$state"
 touch "$work/offline"
 out="$(upgrade --daily)"; rc=$?
 assert_eq "an offline Mac is no failure" "0" "$rc"
+assert_eq "and keeps what the last lookup that answered found" "$(cat "$work/found.saved")" "$(cat "$found")"
 assert_eq "npm's failed lookup is a warning with its reason" "y" "$(says "$out" "[!!] could not compare @usebruno/cli 4.9.0 with npm's latest: npm error code ENOTFOUND")"
 assert_eq "and so is Homebrew's" "y" "$(says "$out" "[!!] could not ask Homebrew for upgrades: Error: Failed to download")"
 assert_eq "and nothing is installed" "0" "$(called '^npm install')"

@@ -161,6 +161,25 @@ Describe 'upgrade-tools.ps1' {
         (Invoke-Upgrade).Output | Should -Not -Match 'Vendor\.(Extra|NotHere)'
     }
 
+    It 'saves the declared apps it found for the phone push, and only a lookup that answered replaces them' {
+        $found = Join-Path $appData 'dotfiles\app-upgrades.found'
+        $null = Invoke-Upgrade -Arguments '-Check'
+        Test-Path -LiteralPath $found | Should -BeFalse
+
+        $null = Invoke-Upgrade
+        Get-Content -LiteralPath $found | Should -Be "Vendor.App`t3.1.0 -> 4.4.0`t4.4.0"
+
+        Set-StubFile 'offline' ''
+        $null = Invoke-Upgrade
+        Get-Content -LiteralPath $found | Should -Be "Vendor.App`t3.1.0 -> 4.4.0`t4.4.0"
+
+        Remove-Item -LiteralPath (Join-Path $stubs 'offline')
+        Set-StubFile 'none' ''
+        $null = Invoke-Upgrade
+        Test-Path -LiteralPath $found | Should -BeTrue
+        Get-Content -LiteralPath $found | Should -BeNullOrEmpty
+    }
+
     It 'takes winget finding nothing to upgrade for an answer, not a failure' {
         Set-StubFile 'none' ''
 

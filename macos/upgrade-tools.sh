@@ -2,7 +2,8 @@
 
 # Upgrades the npm tools marked Upgrade = $true in powershell/tools.psd1, here or in an overlay, and
 # reports which declared Homebrew packages have an upgrade: powershell/upgrade-tools.ps1's contract
-# in sh. A Homebrew upgrade is never installed here: the app may be open with unsaved work.
+# in sh. A Homebrew upgrade is never installed here: the app may be open with unsaved work. Unless
+# --check, the ones found are saved for macos/push-app-upgrades.sh, which tells the phone.
 #
 #   macos/upgrade-tools.sh          upgrade the marked npm tools; report Homebrew upgrades
 #   macos/upgrade-tools.sh --check  report only; exit 1 if a marked tool is behind or a lookup failed
@@ -246,10 +247,16 @@ if [ -s "$work/brewfiles" ] && command -v brew > /dev/null 2>&1; then
                 else . end) |
             select(.pinned != true) | [.name, (.installed_versions | join(", ")), .current_version, .doubt] | @tsv' \
             "$work/out" 2>> "$work/err" | tr -d '\r' > "$work/outdated" && jq -e '.casks' "$work/out" > /dev/null 2>&1; then
+        : > "$work/found"
         while IFS="$(printf '\t')" read -r name installed available doubt; do
             grep -Fxq -e "${name##*/}" "$work/declared" || continue
             warning "$name: upgrade available, $installed -> $available$doubt"
+            printf '%s\t%s\t%s\n' "$name" "$installed -> $available${doubt:+ (unless self-updated)}" "$available" >> "$work/found"
         done < "$work/outdated"
+        if [ "$MODE" != "check" ]; then
+            mkdir -p "$(dirname "$STATE")"
+            cp "$work/found" "$(dirname "$STATE")/app-upgrades.found"
+        fi
     else
         warning "could not ask Homebrew for upgrades: $(reason)"
         UNREAD=1

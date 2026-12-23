@@ -249,13 +249,25 @@ try {
     }
 
     # Upgrades: the npm entries marked Upgrade are upgraded, winget's are only reported, once a day.
-    # Last, because the task stops the whole sync after 10 minutes and these lookups wait on the
-    # network. An upgrade that was made is logged too, since nobody watched it.
+    # Near the end, because the task stops the whole sync after 10 minutes and these lookups wait on
+    # the network. An upgrade that was made is logged too, since nobody watched it.
     $upgradesResult = & (Join-Path $PSScriptRoot "upgrade-tools.ps1") -Daily -Quiet -PassThru
     $upgradesExit = $LASTEXITCODE
     Write-ResultLog $upgradesResult -Kinds Change, Warn, Error, Todo
     $upgradesFailed = $upgradesExit -ne 0
     if ($upgradesFailed) { Write-Log "upgrade-tools.ps1 exited $upgradesExit" }
+
+    # The app upgrades push (app-upgrade-push.ps1): what the step above last found and the phone was
+    # not told, at most every 7 days, from 08:00. A push that cannot go is only logged, and tried
+    # again on the next sync.
+    . (Join-Path $PSScriptRoot "app-upgrade-push.ps1")
+    $upgradePushFailed = $false
+    try {
+        foreach ($line in (Invoke-AppUpgradePushHere -RepoPath $repoRoot).Lines) { Write-Log $line }
+    } catch {
+        Write-Log "app upgrades push failed: $($_.Exception.Message)"
+        $upgradePushFailed = $true
+    }
 
     if ($secretsExit -ne 0) { exit 1 }
 
@@ -285,6 +297,10 @@ try {
     }
     if ($upgradesFailed) {
         Write-Log "sync finished, but upgrade-tools.ps1 failed (above)"
+        exit 1
+    }
+    if ($upgradePushFailed) {
+        Write-Log "sync finished, but the app upgrades push failed (above)"
         exit 1
     }
 }
