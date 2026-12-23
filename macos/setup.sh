@@ -190,8 +190,9 @@ if [ "$BREW_IF_CHANGED" = "true" ] && [ -f "$brew_stamp_file" ] && [ "$(cat "$br
 fi
 
 bundle_failed=false
-# --no-upgrade both ways: an entry is installed when missing and never upgraded, as a manifest's
-# is on Windows, so an outdated formula is neither drift nor something a run replaces.
+# --no-upgrade both ways: an entry is installed when missing and never upgraded, as a winget entry
+# is on Windows, so an outdated formula is neither drift nor something a run replaces. The sync
+# reports it (macos/upgrade-tools.sh).
 # The list is read from fd 3, not stdin: the installers a bundle runs read stdin, and one that
 # did would swallow the Brewfiles still to come.
 while IFS= read -r brewfile <&3; do

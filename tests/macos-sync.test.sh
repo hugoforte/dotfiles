@@ -62,7 +62,15 @@ printf "@{\n    Overlays = @(\n        '%s'\n    )\n}\n" "$(win "$personal")" > 
 
 printf '#!/bin/sh\necho Darwin\n' > "$stubs/uname"
 printf '#!/bin/sh\necho macbook\n' > "$stubs/scutil"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "$brew_log" > "$stubs/brew"
+# brew has an upgrade for the Brewfile's jq, for the upgrade step to report.
+cat > "$stubs/brew" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$brew_log"
+case "\$*" in
+    "bundle list"*) echo jq ;;
+    outdated*) echo '{"formulae":[{"name":"jq","installed_versions":["1.7"],"current_version":"1.8","pinned":false}],"casks":[]}' ;;
+esac
+EOF
 printf '#!/bin/sh\necho "sops $*" >> "%s"\n' "$work/sops.log" > "$stubs/sops"
 chmod +x "$stubs/uname" "$stubs/scutil" "$stubs/brew" "$stubs/sops"
 # The sign-in check's cswap and claude, in ~/.local/bin where it looks first, so this machine's own
@@ -71,10 +79,18 @@ mkdir -p "$home/.local/bin"
 printf '#!/bin/sh\ncase "$*" in --version) echo "cswap 99.0.0" ;; *) echo "{\\"accounts\\":[]}" ;; esac\n' > "$home/.local/bin/cswap"
 printf '#!/bin/sh\necho "{\\"loggedIn\\":true,\\"email\\":\\"me@example.com\\"}"\n' > "$home/.local/bin/claude"
 chmod +x "$home/.local/bin/cswap" "$home/.local/bin/claude"
+# nvm's default Node, whose npm has nothing to upgrade, so the upgrade step's day ends clean.
+node_bin="$home/.nvm/versions/node/v24.0.0/bin"
+mkdir -p "$node_bin"
+printf 'nvm() { PATH="%s:$PATH"; }\n' "$node_bin" > "$home/.nvm/nvm.sh"
+printf '#!/bin/sh\necho "{\\"dependencies\\":{}}"\n' > "$node_bin/npm"
+chmod +x "$node_bin/npm"
 
 HOME="$home"; export HOME
 RIG_ROOT="$work/no-rig"; export RIG_ROOT
 PATH="$stubs:$PATH"; export PATH
+# A set NVM_DIR would have the upgrade step run this machine's own npm.
+unset NVM_DIR
 
 log="$home/Library/Logs/dotfiles-sync.log"
 sync()  { (cd "$work" && sh "$repo/macos/sync.sh" "$@" 2>&1); }
@@ -95,6 +111,8 @@ assert_eq "it logs setup's warnings" "y" "$(says "$(cat "$log")" "[!!] $home/.zs
 assert_eq "without their colour codes" "n" "$(says "$(cat "$log")" "$(printf '\033')")"
 assert_eq "it runs the sign-in check" "y" "$(says "$(cat "$log")" "check-sign-ins.sh ok")"
 assert_eq "and logs what it found" "y" "$(says "$(cat "$log")" "  sign-in me@example.com: no end date")"
+assert_eq "it runs the upgrade check" "y" "$(says "$(cat "$log")" "upgrade-tools.sh ok")"
+assert_eq "and logs an upgrade it found" "y" "$(says "$(cat "$log")" "  [!!] jq: upgrade available, 1.7 -> 1.8")"
 
 # --- what the pulls bring --------------------------------------------------------------------
 
@@ -116,6 +134,12 @@ sync --quiet > /dev/null
 assert_eq "and leaves brew alone once nothing changed" "" "$(cat "$brew_log" 2>/dev/null)"
 
 # --- failures --------------------------------------------------------------------------------
+
+printf 'echo "[XX] a failed to upgrade" >&2; exit 1\n' > "$repo/macos/upgrade-tools.sh"
+out="$(sync)"; rc=$?
+assert_eq "a failed upgrade fails the run" "1" "$rc"
+assert_eq "and is logged with its reason" "y" "$(says "$(cat "$log")" "  [XX] a failed to upgrade")"
+git -C "$repo" checkout -q -- macos/upgrade-tools.sh
 
 git -C "$work/private" remote set-url origin "$work/gone.git"
 out="$(sync)"; rc=$?

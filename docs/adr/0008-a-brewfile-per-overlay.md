@@ -31,3 +31,7 @@ Amended: what dotfiles itself needs is not a private choice, so no overlay has t
 `gh` clones, `jq` merges Claude Code's settings, and `node` runs the hooks those settings hold,
 whose `agent-guard` blocks every Bash call when it cannot start. `macos/setup.sh` fails, and
 `--check` reports drift, when no `node` is found after the Brewfiles.
+
+Amended: a Mac still installs nothing from `powershell/tools.psd1`, but `macos/upgrade-tools.sh`
+reads its `Upgrade` marks, so which npm CLIs the sync upgrades is said once for every machine. It
+upgrades one only where it is already installed, under nvm's default Node.

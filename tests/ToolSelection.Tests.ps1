@@ -124,6 +124,14 @@ Describe 'Get-MergedToolManifest' {
         { Get-MergedToolManifest -Path $overlay } | Should -Throw "*$overlay*"
     }
 
+    It 'takes Upgrade on an npm entry, and refuses it on any other, naming the manifest' {
+        $npm = New-LocalFile "@{ Tools = @( @{ Id = 'a'; Source = 'npm'; Upgrade = `$true } ) }"
+        $winget = New-LocalFile "@{ Tools = @( @{ Id = 'Vendor.App'; Source = 'winget'; Upgrade = `$true } ) }"
+
+        (Get-MergedToolManifest -Path $npm).Upgrade | Should -BeTrue
+        { Get-MergedToolManifest -Path $winget } | Should -Throw "*'Vendor.App'*only an npm entry can have Upgrade*$winget*"
+    }
+
     Context 'an entry with Configure' {
 
         BeforeAll {
@@ -299,6 +307,109 @@ Describe 'Get-UvToolVersions' {
 
     It 'has no versions for empty output' {
         (Get-UvToolVersions -ListOutput '').Count | Should -Be 0
+    }
+}
+
+Describe 'Get-WingetUpgrades' {
+
+    BeforeAll {
+        # As winget 1.30 prints it, some rows shortened. A wide character fills two columns.
+        $wide = [string][char]0x5B57
+        $list = @(
+            'Name                      Id                     Version          Available'
+            '------------------------------------------------------------------------------'
+            'Zoom Workplace            Zoom.Zoom.EXE          7.2.5 (51704)    7.3.0 (55624)'
+            'Python Launcher           Python.Launcher        < 3.14.7         3.15.3'
+            'Vendor.App Helper         Vendor.App.Helper      1.0              2.0'
+            'The Vendor.App Helper     Vendor.App.Helper      1.0              2.0'
+            'Get Vendor.Named          Vendor.Named           1.0              2.0'
+            'SDK 8.0.403 (x64)         Vendor.Sdk.8           8.0.403          8.0.428'
+            'SDK 8.0.100 (x64)         Vendor.Sdk.8           8.0.100          8.0.428'
+            'SDK 8.0.403 (x64)         Vendor.Sdk.8           8.0.403          8.0.428'
+            'The Vendor.App Helper     7zip.7zip              1.0              2.0'
+            'Spaced                    Vendor.Spaced          1.0 beta 2       2.0'
+            'Dotted                    Vendor.Dotted          1.0 beta.preview 2.0'
+            "$($wide * 4) App              Vendor.Wide            1.0              2.0"
+            '11 upgrades available.'
+            'These packages have an upgrade available, but it has to be asked for by name:'
+            'Name    Id            Version Available'
+            '---------------------------------------'
+            'Pinned  Vendor.Pinned 1.0     2.0'
+        ) -join "`r`n"
+    }
+
+    It 'reads <Id> as <Versions>' -TestCases @(
+        @{ Id = 'Zoom.Zoom.EXE'; Versions = '7.2.5 (51704) -> 7.3.0 (55624)' }
+        @{ Id = 'Python.Launcher'; Versions = '< 3.14.7 -> 3.15.3' }
+        @{ Id = 'Vendor.Named'; Versions = '1.0 -> 2.0' }
+        @{ Id = '7zip.7zip'; Versions = '1.0 -> 2.0' }
+        @{ Id = 'Vendor.Spaced'; Versions = '1.0 beta 2 -> 2.0' }
+        @{ Id = 'Vendor.Dotted'; Versions = '1.0 beta.preview -> 2.0' }
+        @{ Id = 'Vendor.Wide'; Versions = '1.0 -> 2.0' }
+        @{ Id = 'Vendor.Pinned'; Versions = '1.0 -> 2.0' }
+    ) {
+        param($Id, $Versions)
+        (Get-WingetUpgrades -ListOutput $list -Id $Id).Versions | Should -Be $Versions
+    }
+
+    It 'does not take a longer id, or a name, for the id asked about' {
+        Get-WingetUpgrades -ListOutput $list -Id 'Vendor.App' | Should -BeNullOrEmpty
+    }
+
+    It 'gives a package installed in several versions once per version' {
+        (Get-WingetUpgrades -ListOutput $list -Id 'Vendor.Sdk.8').Versions | Should -Be @('8.0.403 -> 8.0.428', '8.0.100 -> 8.0.428')
+    }
+
+    It 'reads a table by the place of its columns, in any language' {
+        $table = @(
+            "$($wide * 2) ID         $($wide * 2) $($wide * 2)"
+            '-------------------------'
+            'App  Vendor.App 1.0  2.0'
+        ) -join "`n"
+        (Get-WingetUpgrades -ListOutput $table -Id 'Vendor.App').Versions | Should -Be '1.0 -> 2.0'
+    }
+
+    It 'leaves out the source, which winget prints when it lists several' {
+        $table = @(
+            'Name Id         Version Available Source'
+            '----------------------------------------'
+            'App  Vendor.App 1.0     2.0       winget'
+        ) -join "`n"
+        (Get-WingetUpgrades -ListOutput $table -Id 'Vendor.App').Versions | Should -Be '1.0 -> 2.0'
+    }
+
+    It 'fails on a header with a title of more than one word, rather than leave a package out: <Header>' -TestCases @(
+        @{ Header = 'Name Package ID Version Available' }
+        @{ Header = 'Name Package ID Version Can Be Had' }
+    ) {
+        param($Header)
+        $table = @($Header, '--------------------------------', 'App  Vendor.App 1.0     2.0') -join "`n"
+        { Get-WingetUpgrades -ListOutput $table -Id 'Vendor.App' } | Should -Throw '*words in its header*'
+    }
+
+    It 'reads a header the progress spinner was printed in front of' {
+        $spinner = "-`r   \ `r   | `r" + (' ' * 40) + "`r"
+        (Get-WingetUpgrades -ListOutput ($spinner + $list) -Id 'Vendor.Named').Versions | Should -Be '1.0 -> 2.0'
+    }
+
+    It 'finds none in empty output' {
+        Get-WingetUpgrades -ListOutput '' -Id 'Vendor.App' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Test-NpmBehind' {
+
+    It 'says <Behind> for <Installed> installed and <Latest> out' -TestCases @(
+        @{ Installed = '4.9.0'; Latest = '4.10.0'; Behind = $true }
+        @{ Installed = '4.10.0'; Latest = '4.10.0'; Behind = $false }
+        @{ Installed = '4.11.0'; Latest = '4.10.0'; Behind = $false }
+        @{ Installed = '4.10.0-rc.1'; Latest = '4.10.0'; Behind = $true }
+        @{ Installed = '4.10.0'; Latest = '4.10.0-rc.1'; Behind = $false }
+        @{ Installed = '4.11.0-rc.1'; Latest = '4.10.0'; Behind = $false }
+        @{ Installed = '4.10.0+build-1'; Latest = '4.10.0'; Behind = $false }
+    ) {
+        param($Installed, $Latest, $Behind)
+        Test-NpmBehind -Installed $Installed -Latest $Latest | Should -Be $Behind
     }
 }
 

@@ -3,10 +3,10 @@
 # Pulls this repo and its overlay repos, runs rig update when there is a rig checkout, then brings
 # the Mac in line with them: macos/setup.sh (the links, ~/.gitconfig-overlays, the Brewfiles only
 # when one changed, ai/install.sh), then the skill secrets when machine.local.psd1 declares
-# SearchRoots, then the "sign-ins due" push (macos/check-sign-ins.sh). The Mac's counterpart of
-# powershell/sync.ps1, run by the LaunchAgent macos/install-sync-agent.sh installs
-# (docs/adr/0009-a-launchagent-syncs-the-mac.md). Safe unattended: fast-forward only, never
-# commits or pushes.
+# SearchRoots, then the "sign-ins due" push (macos/check-sign-ins.sh), then once a day the tool
+# upgrades (macos/upgrade-tools.sh). The Mac's counterpart of powershell/sync.ps1, run by the
+# LaunchAgent macos/install-sync-agent.sh installs (docs/adr/0009-a-launchagent-syncs-the-mac.md).
+# Safe unattended: fast-forward only, never commits or pushes.
 #
 #   macos/sync.sh           log to ~/Library/Logs/dotfiles-sync.log and the terminal
 #   macos/sync.sh --quiet   log to the file alone, as the LaunchAgent runs it
@@ -33,8 +33,8 @@ log() {
     [ "$QUIET" = "true" ] || printf '%s\n' "$line"
 }
 
-# log_result <ok|failed> <output>: a child script's output, without the colour codes. Its warnings
-# and errors when it succeeded; every line when it failed, since the reason may be a line of
+# log_result <ok|failed|all> <output>: a child script's output, without the colour codes. For ok, its
+# warnings and errors; for all, every line, and for failed too, since the reason may be a line of
 # brew's or git's with no prefix, as sync.ps1 logs a failed install.sh. The escape is made by
 # printf because BSD sed has no \x1b, and sed runs bytewise (LC_ALL=C) because BSD sed in a UTF-8
 # locale refuses input it cannot decode.
@@ -147,6 +147,17 @@ else
     failed=1
 fi
 printf '%s\n' "$out" | LC_ALL=C sed "s/$ESC\[[0-9;]*m//g" | while IFS= read -r line; do [ -z "$line" ] || log "  $line"; done
+
+# Upgrades: the npm tools marked Upgrade are upgraded, Homebrew's are only reported, once a day.
+# Last, because its lookups wait on the network. Every line it prints is kept, an upgrade it made
+# included, since nobody watched it.
+if out="$(sh "$REPO/macos/upgrade-tools.sh" --daily 2>&1)"; then
+    log "upgrade-tools.sh ok"
+else
+    log "upgrade-tools.sh failed"
+    failed=1
+fi
+[ -z "$out" ] || log_result all "$out"
 
 if [ "$failed" = "1" ]; then
     log "sync finished with failures (above)"

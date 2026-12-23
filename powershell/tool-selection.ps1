@@ -1,6 +1,6 @@
 # Which manifest entries a machine gets, and the pure parts of the github-release, download and uv
-# install methods.
-# Dot-sourced by install-tools.ps1.
+# install methods and of the upgrade check.
+# Dot-sourced by install-tools.ps1 and upgrade-tools.ps1.
 #
 # An entry with Optional = '<name>' belongs to that option. A machine opts into it by listing the
 # name under OptionalTools in ai/secrets/machine.local.psd1 (git-ignored) or in an overlay's
@@ -26,7 +26,8 @@ function Get-OptedInOptionList {
 # that does not exist contributes nothing. The same Id twice is an error naming where each was
 # declared, because installing either would be a guess. An entry's Configure is written relative
 # to the root of the repo that declares it (the folder holding its powershell/), and comes back
-# as a full path; a script that is not there is an error naming the manifest.
+# as a full path; a script that is not there is an error naming the manifest. So is Upgrade on an
+# entry npm does not install, which would otherwise be a mark that does nothing.
 function Get-MergedToolManifest {
     param([Parameter(Mandatory)][string[]]$Path)
 
@@ -39,6 +40,9 @@ function Get-MergedToolManifest {
                 throw "tool '$($tool.Id)' is declared in both $($seen[$tool.Id]) and $file"
             }
             $seen[$tool.Id] = $file
+            if ($tool.Upgrade -and $tool.Source -ne 'npm') {
+                throw "tool '$($tool.Id)': only an npm entry can have Upgrade, declared in $file"
+            }
             if ($tool.Configure) {
                 if ($tool.Source -eq 'manual') {
                     throw "tool '$($tool.Id)': a manual entry is never installed, so its Configure would never run, declared in $file"
@@ -135,6 +139,47 @@ function Get-UvToolVersions {
     return $versions
 }
 
+# Which of the packages in Id have an upgrade, from what `winget list --upgrade-available --source
+# winget` prints: each with its Id and its Versions, "<installed> -> <available>". A row is read by
+# the columns of its table's header (name, id, version, available, and at times source), since a name
+# can hold an id and a version can hold spaces. The header is in the machine's language, so a column
+# is known by its place. winget can print a second table, with columns of its own. One space can
+# separate two titles or two words of one, so a header with another number of words than of columns
+# fails: its rows would be cut at the wrong places, and their packages left out unseen.
+function Get-WingetUpgrades {
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ListOutput,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Id
+    )
+
+    # winget lines the columns up as a terminal shows them, where an East Asian character is two wide
+    # and a combining mark has no width.
+    $wide = '[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]'
+    # Its progress spinner can be in the output, on the header's line: each step ends in a carriage
+    # return, and only what follows the last one would show.
+    $lines = @($ListOutput -replace $wide, 'xx' -replace '\p{M}', '' -split "`r?`n" -replace '^.*\r', '')
+    $start = @()
+    $rows = @(for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = $lines[$i]
+        if ($i -gt 0 -and $line -match '^-{10,}$') {
+            $titles = @([regex]::Matches($lines[$i - 1], '\S+'))
+            if ($titles.Count -ne 4 -and -not ($titles.Count -eq 5 -and $titles[4].Value -eq 'Source')) {
+                throw "winget's table has $($titles.Count) words in its header, not one for each of its 4 columns, so it cannot be read"
+            }
+            $start = @($titles | ForEach-Object { $_.Index }) + [int]::MaxValue
+        } elseif ($start -and $line.Length -gt $start[3]) {
+            $cells = @(1..3 | ForEach-Object {
+                $line.Substring($start[$_], [Math]::Min($start[$_ + 1], $line.Length) - $start[$_]).Trim()
+            })
+            [pscustomobject]@{ Id = $cells[0]; Versions = "$($cells[1]) -> $($cells[2])" }
+        }
+    })
+    foreach ($package in $Id) {
+        $rows | Where-Object { $_.Id -eq $package } | Select-Object -ExpandProperty Versions -Unique |
+            ForEach-Object { [pscustomobject]@{ Id = $package; Versions = $_ } }
+    }
+}
+
 # The processes, of those given (Win32_Process objects, or anything with an ExecutablePath), that
 # run from uv tool Id's environment under ToolDir, the directory `uv tool dir` prints. uv cannot
 # replace a tool while one runs. An unknown ToolDir fails: "none running" would be a guess.
@@ -174,6 +219,18 @@ function ConvertTo-ReleaseVersion {
     $parts = @($Matches[1] -split '\.')
     while ($parts.Count -lt 4) { $parts += '0' }
     return [version]($parts -join '.')
+}
+
+# Whether an installed npm version is behind npm's latest: by their release numbers, and with the
+# same numbers when a pre-release (4.10.0-rc.1) is installed and its release is out. Two pre-releases
+# of one release count as the same. What follows a + is build metadata, no part of the order.
+function Test-NpmBehind {
+    param([Parameter(Mandatory)][string]$Installed, [Parameter(Mandatory)][string]$Latest)
+
+    $from = ConvertTo-ReleaseVersion $Installed
+    $to = ConvertTo-ReleaseVersion $Latest
+    if ($from -ne $to) { return $from -lt $to }
+    return (($Installed -replace '\+.*') -match '-') -and (($Latest -replace '\+.*') -notmatch '-')
 }
 
 # Whether a program whose display name matches DisplayName (a -like wildcard) is in Listed - the
