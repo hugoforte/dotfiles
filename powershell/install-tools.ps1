@@ -78,7 +78,8 @@ $manifestHash = Get-ToolStateHash -ManifestPath $manifestPaths -OptedIn $optedIn
 $configureOnly = $false
 if ($IfChanged) {
     $applied = $null
-    if (Test-Path $statePath) { $applied = (Get-Content $statePath -Raw).Trim() }
+    # Quoted, because Get-Content gives $null for a file a stopped run left empty.
+    if (Test-Path $statePath) { $applied = "$(Get-Content $statePath -Raw)".Trim() }
     if ($applied -eq $manifestHash) {
         $tools = @($tools | Where-Object { $_.Configure })
         if ($tools.Count -eq 0) {
