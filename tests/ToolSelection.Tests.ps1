@@ -313,7 +313,8 @@ Describe 'Get-UvToolVersions' {
 Describe 'Get-WingetUpgrades' {
 
     BeforeAll {
-        # As winget 1.30 prints it, some rows shortened.
+        # As winget 1.30 prints it, some rows shortened. A wide character fills two columns.
+        $wide = [string][char]0x5B57
         $list = @(
             'Name                      Id                     Version          Available'
             '------------------------------------------------------------------------------'
@@ -325,8 +326,15 @@ Describe 'Get-WingetUpgrades' {
             'SDK 8.0.403 (x64)         Vendor.Sdk.8           8.0.403          8.0.428'
             'SDK 8.0.100 (x64)         Vendor.Sdk.8           8.0.100          8.0.428'
             'SDK 8.0.403 (x64)         Vendor.Sdk.8           8.0.403          8.0.428'
-            'Odd                       Vendor.Odd             1.0 beta 2       2.0'
-            '7 upgrades available.'
+            'The Vendor.App Helper     7zip.7zip              1.0              2.0'
+            'Spaced                    Vendor.Spaced          1.0 beta 2       2.0'
+            'Dotted                    Vendor.Dotted          1.0 beta.preview 2.0'
+            "$($wide * 4) App              Vendor.Wide            1.0              2.0"
+            '11 upgrades available.'
+            'These packages have an upgrade available, but it has to be asked for by name:'
+            'Name    Id            Version Available'
+            '---------------------------------------'
+            'Pinned  Vendor.Pinned 1.0     2.0'
         ) -join "`r`n"
     }
 
@@ -334,6 +342,11 @@ Describe 'Get-WingetUpgrades' {
         @{ Id = 'Zoom.Zoom.EXE'; Versions = '7.2.5 (51704) -> 7.3.0 (55624)' }
         @{ Id = 'Python.Launcher'; Versions = '< 3.14.7 -> 3.15.3' }
         @{ Id = 'Vendor.Named'; Versions = '1.0 -> 2.0' }
+        @{ Id = '7zip.7zip'; Versions = '1.0 -> 2.0' }
+        @{ Id = 'Vendor.Spaced'; Versions = '1.0 beta 2 -> 2.0' }
+        @{ Id = 'Vendor.Dotted'; Versions = '1.0 beta.preview -> 2.0' }
+        @{ Id = 'Vendor.Wide'; Versions = '1.0 -> 2.0' }
+        @{ Id = 'Vendor.Pinned'; Versions = '1.0 -> 2.0' }
     ) {
         param($Id, $Versions)
         (Get-WingetUpgrades -ListOutput $list -Id $Id).Versions | Should -Be $Versions
@@ -347,12 +360,13 @@ Describe 'Get-WingetUpgrades' {
         (Get-WingetUpgrades -ListOutput $list -Id 'Vendor.Sdk.8').Versions | Should -Be @('8.0.403 -> 8.0.428', '8.0.100 -> 8.0.428')
     }
 
-    It 'gives versions it cannot tell apart as printed, rather than leaving the package out' {
-        (Get-WingetUpgrades -ListOutput $list -Id 'Vendor.Odd').Versions | Should -Be '1.0 beta 2 2.0'
-    }
-
-    It 'leaves out the source column, which winget prints when it lists several sources' {
-        (Get-WingetUpgrades -ListOutput 'App  Vendor.App  1.0  2.0  winget' -Id 'Vendor.App').Versions | Should -Be '1.0 -> 2.0'
+    It 'reads a table by the place of its columns, in any language, and leaves out the source' {
+        $table = @(
+            "$($wide * 2) ID         $($wide * 2) $($wide * 2) $($wide * 2)"
+            '-----------------------------'
+            'App  Vendor.App 1.0  2.0  winget'
+        ) -join "`n"
+        (Get-WingetUpgrades -ListOutput $table -Id 'Vendor.App').Versions | Should -Be '1.0 -> 2.0'
     }
 
     It 'finds none in empty output' {

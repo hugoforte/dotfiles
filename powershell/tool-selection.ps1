@@ -140,30 +140,35 @@ function Get-UvToolVersions {
 }
 
 # Which of the packages in Id have an upgrade, from what `winget list --upgrade-available --source
-# winget` prints: each with its Id and its Versions, "<installed> -> <available>". Found by the id
-# rather than by column, because the header is in the machine's language and a wide character in a
-# name shifts the columns. The id's column is the last place in the row that holds it, and what
-# follows is versions: another id there means the first one was part of a display name. A version may
-# be "< 1.2" or "7.2.5 (51704)"; versions in a shape not known here are given as printed, so the
-# upgrade is still reported.
+# winget` prints: each with its Id and its Versions, "<installed> -> <available>". A row is read by
+# the columns of its table's header (name, id, version, available, and at times source), since a name
+# can hold an id and a version can hold spaces. The header is in the machine's language, so a column
+# is known by its place. winget can print a second table, with columns of its own.
 function Get-WingetUpgrades {
     param(
         [Parameter(Mandatory)][AllowEmptyString()][string]$ListOutput,
         [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Id
     )
 
-    $version = '(?:[<>] )?\S+(?: \([^)]*\))?'
-    foreach ($package in $Id) {
-        $rows = @($ListOutput -split "`r?`n" | ForEach-Object {
-            if ($_ -match "^.*\s$([regex]::Escape($package))\s+(\S.*)$") {
-                $rest = $Matches[1].Trim()
-                if ($rest -notmatch '(?:^|\s)[A-Za-z][\w+-]*\.[A-Za-z]') { $rest }
-            }
-        } | Select-Object -Unique)
-        foreach ($row in $rows) {
-            $versions = if ($row -match "^($version)\s+($version)(?:\s+winget)?$") { "$($Matches[1]) -> $($Matches[2])" } else { $row -replace '\s+', ' ' }
-            [pscustomobject]@{ Id = $package; Versions = $versions }
+    # winget lines the columns up as a terminal shows them, where an East Asian character is two wide
+    # and a combining mark has no width.
+    $wide = '[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]'
+    $lines = @($ListOutput -replace $wide, 'xx' -replace '\p{M}', '' -split "`r?`n")
+    $start = @()
+    $rows = @(for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = $lines[$i]
+        if ($i -gt 0 -and $line -match '^-+$') {
+            $start = @([regex]::Matches($lines[$i - 1], '\S+') | ForEach-Object { $_.Index }) + [int]::MaxValue
+        } elseif ($start.Count -gt 4 -and $line.Length -gt $start[3]) {
+            $cells = @(1..3 | ForEach-Object {
+                $line.Substring($start[$_], [Math]::Min($start[$_ + 1], $line.Length) - $start[$_]).Trim()
+            })
+            [pscustomobject]@{ Id = $cells[0]; Versions = "$($cells[1]) -> $($cells[2])" }
         }
+    })
+    foreach ($package in $Id) {
+        $rows | Where-Object { $_.Id -eq $package } | Select-Object -ExpandProperty Versions -Unique |
+            ForEach-Object { [pscustomobject]@{ Id = $package; Versions = $_ } }
     }
 }
 
