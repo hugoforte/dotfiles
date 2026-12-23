@@ -16,6 +16,11 @@
 #
 # Each lookup has a time limit, and one that fails (an offline Mac) is a warning, not a failure, and
 # is tried again on the next sync. So is a failed upgrade, which exits 1.
+#
+# An npm upgrade has a time limit too, since launchd starts no other sync while one runs. One stopped
+# halfway, by the limit or by the Mac going off, can leave the tool gone, or without its command
+# while npm lists the new version. So its id is in upgrades.unfinished, beside the state file, from
+# before it starts until it succeeds, and the next run installs a tool named there again.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -35,33 +40,59 @@ esac
 set --
 
 STATE="$HOME/Library/Application Support/dotfiles/upgrades"
+UNFINISHED="$HOME/Library/Application Support/dotfiles/upgrades.unfinished"
 TODAY="$(date '+%Y-%m-%d')"
-if [ "$DAILY" = "true" ] && [ "$(cat "$STATE" 2> /dev/null)" = "$TODAY" ]; then exit 0; fi
+if [ "$DAILY" = "true" ] && [ ! -s "$UNFINISHED" ] && [ "$(cat "$STATE" 2> /dev/null)" = "$TODAY" ]; then exit 0; fi
 
 command -v jq > /dev/null 2>&1 || die "jq not found; install it (brew install jq)"
 overlays_load "$REPO" || exit 1
 
 work="$(mktemp -d)" || die "could not make a temporary folder"
-trap 'rm -rf "$work"' EXIT INT TERM
+trap 'rm -rf "$work"' EXIT
+# Ctrl-C does not reach within's command, which has a process group of its own.
+command_pid=""
+trap '[ -z "$command_pid" ] || signal_command TERM 2> /dev/null; exit 130' INT TERM
 
 BEHIND=0
 UNREAD=0
 FAILED=0
 
-# within <seconds> <command> [args...]: run the command, killed once it has run that long, and give
-# its exit status. Its output goes to $work/out and $work/err: files, because a process it started
-# and left behind would hold a pipe open, and the reader with it. macOS has no timeout(1).
+# within <seconds> <command> [args...]: run the command, stopped once it has run that long, with
+# every process it started, and give its exit status. Its output goes to $work/out and $work/err:
+# files, because a process it started and left behind would hold a pipe open, and the reader with it.
+# macOS has no timeout(1).
 within() {
     limit="$1"; shift
+    rm -f "$work/stopped"
+    # Job control gives the command a process group of its own, which a signal can reach as a whole.
+    set -m
     "$@" > "$work/out" 2> "$work/err" < /dev/null &
     command_pid=$!
-    ( sleep "$limit"; echo "no answer in $limit seconds" >> "$work/err"; kill -KILL "$command_pid" ) > /dev/null 2>&1 &
+    set +m
+    # TERM first, on which npm puts the old version back, and KILL for what is left 10 seconds later.
+    (
+        sleep "$limit"
+        : > "$work/stopped"
+        signal_command TERM
+        sleep 10
+        signal_command KILL
+    ) > /dev/null 2>&1 &
     watchdog_pid=$!
     { wait "$command_pid"; } 2> /dev/null
     command_status=$?
     { kill "$watchdog_pid"; wait "$watchdog_pid"; } > /dev/null 2>&1
+    if [ -e "$work/stopped" ]; then
+        kill -KILL -- "-$command_pid" 2> /dev/null
+        echo "no answer in $limit seconds" > "$work/err"
+        command_status=1
+    fi
+    command_pid=""
     return "$command_status"
 }
+
+# signal_command <signal>: send it to every process of within's command, or to the command alone in
+# a shell that could not give it a group.
+signal_command() { kill "-$1" -- "-$command_pid" || kill "-$1" "$command_pid"; }
 
 # reason: the first lines the last command run by within wrote to stderr, on one line
 reason() { grep -v '^[[:space:]]*$' "$work/err" | head -n 3 | tr '\n' ' '; }
@@ -82,6 +113,11 @@ version_lt() {
         }
         exit !to_release
     }'
+}
+
+# save_unfinished: make $work/unfinished the unfinished upgrades; none removes the file.
+save_unfinished() {
+    if [ -s "$work/unfinished" ]; then cat "$work/unfinished" > "$UNFINISHED"; else rm -f "$UNFINISHED"; fi
 }
 
 # --- npm tools marked Upgrade --------------------------------------------------------------------
@@ -166,6 +202,25 @@ use_nvm_node() {
     case "$(command -v npm)" in "$NVM_DIR"/*) return 0 ;; *) return 1 ;; esac
 }
 
+# unfinished <id>: whether its last upgrade did not finish.
+unfinished() { grep -Fxq -e "$1" "$UNFINISHED" 2> /dev/null; }
+
+# finished <id>: take it out of the unfinished ones.
+finished() {
+    grep -Fxv -e "$1" "$UNFINISHED" > "$work/unfinished"
+    save_unfinished
+}
+
+# remove_leftovers <id>: npm moves the old copy to a hidden folder beside it, .<name>-<8 characters>.
+# One a stopped upgrade left there makes every later install fail with ENOTEMPTY.
+remove_leftovers() {
+    within 60 npm root -g || return 0
+    leftover="$(head -n 1 "$work/out" | tr -d '\r')"
+    case "$leftover" in "$NVM_DIR"/*) ;; *) return 0 ;; esac
+    case "$1" in */*) leftover="$leftover/${1%/*}" ;; esac
+    rm -rf "$leftover/.${1##*/}"-????????
+}
+
 if [ ! -s "$work/marked" ]; then
     :
 elif ! use_nvm_node; then
@@ -184,30 +239,46 @@ else
     # Read from fd 3, not stdin, which npm may read.
     while IFS="$(printf '\t')" read -r id unattended <&3; do
         installed="$(jq -r --arg id "$id" '.dependencies[$id].version // empty' "$work/globals" | tr -d '\r')"
-        if [ -z "$installed" ]; then
+        again=false
+        if unfinished "$id"; then again=true; fi
+        if [ -z "$installed" ] && [ "$again" = "false" ]; then
             info "$id is not installed under nvm's Node; skipped"
             continue
         fi
+        installed="${installed:-(missing)}"
         latest=""
         within 60 npm view "$id" version --fetch-retries=0 && latest="$(tr -d '\r' < "$work/out")"
         case "$latest" in
             [0-9]*.[0-9]*.[0-9]*) ;;
             *) warning "could not compare $id $installed with npm's latest: $(reason)"; UNREAD=1; continue ;;
         esac
-        if ! version_lt "$installed" "$latest"; then
+        if [ "$again" = "true" ]; then
+            warning "the last upgrade of $id did not finish, so it may not run; it has to be installed again"
+        elif ! version_lt "$installed" "$latest"; then
             success "$id $installed"
-        elif [ "$unattended" = "\$false" ] && { [ "$MODE" = "check" ] || [ "$DAILY" = "true" ]; }; then
+            continue
+        fi
+        if [ "$unattended" = "\$false" ] && { [ "$MODE" = "check" ] || [ "$DAILY" = "true" ]; }; then
             warning "$id: upgrade available, $installed -> $latest; not upgraded unattended: run macos/upgrade-tools.sh yourself"
             BEHIND=1
         elif [ "$MODE" = "check" ]; then
             warning "$id: upgrade available, $installed -> $latest; the sync installs it"
             BEHIND=1
-        # Not under a time limit of its own: stopped halfway, npm leaves the package half replaced.
-        elif npm install -g "$id@$latest" --fetch-retries=1 --fetch-timeout=60000 < /dev/null > "$work/out" 2> "$work/err"; then
-            success "Upgraded $id $installed -> $latest"
         else
-            error "$id failed to upgrade, $installed -> $latest: $(reason)"
-            FAILED=1
+            if [ "$again" = "true" ]; then
+                remove_leftovers "$id"
+            else
+                mkdir -p "$(dirname "$UNFINISHED")"
+                printf '%s\n' "$id" >> "$UNFINISHED" || die "could not write $UNFINISHED"
+            fi
+            # An upgrade takes a minute or two.
+            if within 300 npm install -g "$id@$latest" --fetch-retries=1 --fetch-timeout=60000; then
+                finished "$id"
+                success "Upgraded $id $installed -> $latest"
+            else
+                error "$id failed to upgrade, $installed -> $latest: $(reason); it may not run until the next sync has installed it again"
+                FAILED=1
+            fi
         fi
     done 3< "$work/marked"
 fi
@@ -270,5 +341,10 @@ fi
 if [ "$UNREAD$FAILED" = "00" ]; then
     mkdir -p "$(dirname "$STATE")"
     printf '%s\n' "$TODAY" > "$STATE"
+    # Without the ids of entries that are gone or no longer marked.
+    if [ -e "$UNFINISHED" ]; then
+        awk -F '\t' 'FILENAME == ARGV[1] { marked[$1] = 1; next } $1 in marked' "$work/marked" "$UNFINISHED" > "$work/unfinished"
+        save_unfinished
+    fi
 fi
 [ "$FAILED" = "0" ]

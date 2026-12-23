@@ -13,6 +13,11 @@
 # sync.ps1 calls this as -Daily -Quiet -PassThru, so the lookups cost one sync a day. Each has a
 # time limit, and one that fails (an offline machine) is a warning, not a failure, and is tried
 # again on the next sync. So is a failed upgrade, which exits 1.
+#
+# An npm upgrade has a time limit too, since the "Dotfiles Sync" task stops the whole sync after 10
+# minutes. One stopped halfway, by either limit or by the machine going off, can leave the CLI gone,
+# or without its command while npm lists the new version. So its id is in upgrades.unfinished from
+# before it starts until it succeeds, and the next run installs an entry named there again.
 
 param(
     [switch]$Check,
@@ -31,6 +36,7 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $stateDir = Join-Path $env:LOCALAPPDATA "dotfiles"
 $statePath = Join-Path $stateDir "upgrades.state"
+$unfinishedPath = Join-Path $stateDir "upgrades.unfinished"
 $today = Get-Date -Format 'yyyy-MM-dd'
 $behind = 0
 $unread = 0
@@ -39,7 +45,7 @@ $failed = 0
 $result = New-ScriptResult -Name "upgrade-tools.ps1" -Quiet:$Quiet -PassThru:$PassThru
 
 # Quoted, because Get-Content gives $null for a file a stopped run left empty.
-if ($Daily -and (Test-Path $statePath) -and "$(Get-Content $statePath -Raw)".Trim() -eq $today) {
+if ($Daily -and -not (Test-Path $unfinishedPath) -and (Test-Path $statePath) -and "$(Get-Content $statePath -Raw)".Trim() -eq $today) {
     Ok "already checked for upgrades today"
     Exit-WithResult $result 0
 }
@@ -61,9 +67,21 @@ function Get-Reason {
     return (@($Run.Output -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -First 3) -join ' | '
 }
 
+# Writes the ids whose upgrade has not finished; none removes the file.
+function Save-Unfinished {
+    param([AllowEmptyCollection()][string[]]$Id)
+    if ($Id) {
+        New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+        [IO.File]::WriteAllLines($unfinishedPath, $Id)
+    } elseif (Test-Path $unfinishedPath) {
+        Remove-Item -LiteralPath $unfinishedPath
+    }
+}
+
 # --- npm entries marked Upgrade ------------------------------------------------------------------
 
 $marked = @($tools | Where-Object { $_.Upgrade })
+$unfinished = @(if (Test-Path $unfinishedPath) { Get-Content $unfinishedPath | Where-Object { $marked.Id -contains $_ } })
 $globals = $null
 if ($marked.Count) {
     # The exit code is not read: npm ls exits 1 over any problem in the tree, and still answers. An
@@ -80,18 +98,22 @@ if ($marked.Count) {
 foreach ($tool in @($marked | Where-Object { $globals })) {
     $id = $tool.Id
     $installed = if ($globals.dependencies) { $globals.dependencies.$id.version }
-    if (-not $installed) {
+    $again = $unfinished -contains $id
+    if (-not $installed -and -not $again) {
         Warn "$id is not installed; run dotfiles-tools to install it"
         continue
     }
     $view = Invoke-NativeWithin -Seconds 60 -Command npm -Arguments @('view', $id, 'version', '--fetch-retries=0')
     $latest = $view.StdOut
-    if (-not $view.Ok -or $latest -notmatch '^\d+\.\d+\.\d+\S*$' -or $installed -notmatch '^\d') {
+    if (-not $installed) { $installed = '(missing)' }
+    if (-not $view.Ok -or $latest -notmatch '^\d+\.\d+\.\d+\S*$' -or (-not $again -and $installed -notmatch '^\d')) {
         Warn "could not compare $id $installed with npm's latest: $(Get-Reason $view)"
         $unread++
         continue
     }
-    if (-not (Test-NpmBehind -Installed $installed -Latest $latest)) {
+    if ($again) {
+        Warn "the last upgrade of $id did not finish, so it may not run; it has to be installed again"
+    } elseif (-not (Test-NpmBehind -Installed $installed -Latest $latest)) {
         Ok "$id $installed"
         continue
     }
@@ -102,12 +124,18 @@ foreach ($tool in @($marked | Where-Object { $globals })) {
         $behind++
         continue
     }
-    # Not under a time limit of its own: stopped halfway, npm leaves the package half replaced.
-    $install = Invoke-Native npm install -g "$id@$latest" '--fetch-retries=1' '--fetch-timeout=60000'
+    $unfinished = @($unfinished | Where-Object { $_ -ne $id }) + $id
+    Save-Unfinished $unfinished
+    # An upgrade takes a minute or two. With the lookups at their limits this one still ends before the
+    # task's 10 minutes.
+    $install = Invoke-NativeWithin -Seconds 300 -Command npm -Arguments @(
+        'install', '-g', "$id@$latest", '--fetch-retries=1', '--fetch-timeout=60000')
     if ($install.Ok) {
+        $unfinished = @($unfinished | Where-Object { $_ -ne $id })
+        Save-Unfinished $unfinished
         Change "upgraded $id $installed -> $latest"
     } else {
-        Warn "$id failed to upgrade, $installed -> $latest`: $(Get-Reason $install)"
+        Warn "$id failed to upgrade, $installed -> $latest`: $(Get-Reason $install); it may not run until the next sync has installed it again"
         $failed++
     }
 }
@@ -145,6 +173,8 @@ if ($packages.Count) {
 if (-not $Check -and ($unread + $failed) -eq 0) {
     if (-not (Test-Path $stateDir)) { New-Item -ItemType Directory -Path $stateDir | Out-Null }
     Set-Content -Path $statePath -Value $today -Encoding utf8
+    # Without the ids of entries that are gone or no longer marked.
+    Save-Unfinished $unfinished
 }
 
 if ($failed -gt 0 -or ($Check -and ($behind + $unread) -gt 0)) { Exit-WithResult $result 1 }
