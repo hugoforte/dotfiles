@@ -9,7 +9,7 @@ The procedures live in `ai/secrets/README.md` of the dotfiles repo. Read it firs
 
 ## Ground rules
 
-- Never print a decrypted value into the conversation. Show key names, lengths or hashes instead.
+- Never print a decrypted value into the conversation. In an agent's tool call a decrypt never goes to stdout: read it into a variable or a child process inside a script, compare in memory, and print only key names, lengths or true/false.
 - Never write plaintext into any git checkout. Temporary plaintext goes under `/tmp` and is removed in the same step.
 - Never copy a private key between machines. Each machine generates its own SSH key; only public keys travel.
 - Every change ends with `sh ai/secrets/check-encrypted.sh` passing and a commit.

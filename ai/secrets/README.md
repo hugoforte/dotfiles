@@ -61,8 +61,10 @@ Run in Git Bash from the root of the overlay that holds the secret, whose `.sops
 tr -d '\r' < /path/to/plain/.secrets.env > /tmp/plain.env
 sops encrypt --filename-override ai/secrets/<skill>/.secrets.env /tmp/plain.env > ai/secrets/<skill>/.secrets.env
 rm /tmp/plain.env
-sops decrypt ai/secrets/<skill>/.secrets.env | head -3     # sanity check, values visible
+sops decrypt ai/secrets/<skill>/.secrets.env | sed -n 's/=.*//p'     # sanity check: key names only
 ```
+
+The sanity check prints key names, never values. An agent's tool call follows the same rule for every decrypt: it never goes to stdout, but into a variable or a child process inside a script, compared in memory, with only key names, lengths or true/false printed.
 
 Edit an existing file in place without a plaintext copy on disk. In PowerShell, the profile sets `SOPS_EDITOR` to `code --wait`, so the file opens in VS Code and is re-encrypted when you close its tab:
 
