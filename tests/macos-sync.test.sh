@@ -83,6 +83,8 @@ chmod +x "$home/.local/bin/cswap" "$home/.local/bin/claude"
 HOME="$home"; export HOME
 RIG_ROOT="$work/no-rig"; export RIG_ROOT
 PATH="$stubs:$PATH"; export PATH
+# A set NVM_DIR would have the upgrade step run this machine's own npm.
+unset NVM_DIR
 
 log="$home/Library/Logs/dotfiles-sync.log"
 sync()  { (cd "$work" && sh "$repo/macos/sync.sh" "$@" 2>&1); }
