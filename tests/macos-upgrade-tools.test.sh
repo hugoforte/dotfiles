@@ -320,8 +320,39 @@ assert_eq "and the log says the tool may not run" "y" \
 assert_eq "and it is noted as unfinished" "@usebruno/cli" "$(cat "$unfinished" 2> /dev/null)"
 sleep 7
 assert_eq "and the processes it started are stopped too" "n" "$([ -e "$work/survived" ] && echo y || echo n)"
+
+# The time limit's own processes must not outlive what they limit. Left behind, they would signal the
+# command's process id once the limit is up, when that id can be another program's. The npm install
+# here notes each TERM and goes on, and sleep notes its process id.
+stub "$node_bin/npm" "case \"\$1\" in
+    install) echo \"npm \$*\" >> '$calls'; trap \"echo stopped >> '$work/stops'\" TERM; for i in 1 2 3 4 5 6; do sleep 1; done ;;
+    *) exec '$work/npm.saved' \"\$@\" ;;
+esac"
+real_sleep="$(command -v sleep)"
+stub "$stubs/sleep" "echo \$\$ >> '$work/sleeps'; exec '$real_sleep' \"\$@\""
+sed 's/within 300 npm/within 3 npm/' "$REPO_ROOT/macos/upgrade-tools.sh" > "$repo/macos/upgrade-tools.sh"
+rm -f "$unfinished"; : > "$calls"
+(cd "$work" && exec sh "$repo/macos/upgrade-tools.sh") > /dev/null 2>&1 &
+run_pid=$!
+waited=0
+while [ "$(called '^npm install')" = "0" ] && [ "$waited" -lt 20 ]; do "$real_sleep" 1; waited=$((waited + 1)); done
+kill -TERM "$run_pid"
+wait "$run_pid"
+"$real_sleep" 5
+assert_eq "a run that is stopped stops its npm upgrade, and once only" "stopped" "$(cat "$work/stops" 2> /dev/null)"
+assert_eq "which stays noted as unfinished" "@usebruno/cli" "$(cat "$unfinished" 2> /dev/null)"
+
 cp "$work/npm.saved" "$node_bin/npm"
 cp "$REPO_ROOT/macos/upgrade-tools.sh" "$repo/macos/upgrade-tools.sh"
+rm -f "$work/sleeps"
+upgrade > /dev/null
+"$real_sleep" 1
+left=0
+for pid in $(cat "$work/sleeps" 2> /dev/null); do
+    if kill -0 "$pid" 2> /dev/null; then left=$((left + 1)); kill "$pid"; fi
+done
+assert_eq "a run that ends leaves no time limit waiting" "0" "$left"
+rm "$stubs/sleep"
 
 # What a stopped upgrade leaves: the tool gone, or npm listing the new version with no command there.
 for left in gone listed; do

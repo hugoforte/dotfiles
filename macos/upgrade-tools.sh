@@ -50,8 +50,8 @@ overlays_load "$REPO" || exit 1
 work="$(mktemp -d)" || die "could not make a temporary folder"
 trap 'rm -rf "$work"' EXIT
 # Ctrl-C does not reach within's command, which has a process group of its own.
-command_pid=""
-trap '[ -z "$command_pid" ] || signal_command TERM 2> /dev/null; exit 130' INT TERM
+command_pid=""; watchdog_pid=""
+trap '[ -z "$command_pid" ] || { kill -KILL -- "-$watchdog_pid"; signal_command TERM; } 2> /dev/null; exit 130' INT TERM
 
 BEHIND=0
 UNREAD=0
@@ -64,23 +64,30 @@ FAILED=0
 within() {
     limit="$1"; shift
     rm -f "$work/stopped"
-    # Job control gives the command a process group of its own, which a signal can reach as a whole.
+    # Job control gives the command a process group of its own, which a signal can reach as a whole,
+    # and the watchdog one, so its sleep ends with it. stderr is closed to bash 3.2's "child setpgid:
+    # Operation not permitted", which it can print on a Mac for a group that was made.
     set -m
-    "$@" > "$work/out" 2> "$work/err" < /dev/null &
-    command_pid=$!
+    {
+        "$@" > "$work/out" 2> "$work/err" < /dev/null &
+        command_pid=$!
+        # TERM first, on which npm puts the old version back, and KILL for what is left 10 seconds
+        # later.
+        (
+            sleep "$limit"
+            : > "$work/stopped"
+            signal_command TERM
+            sleep 10
+            signal_command KILL
+        ) > /dev/null 2>&1 &
+        watchdog_pid=$!
+    } 2> /dev/null
     set +m
-    # TERM first, on which npm puts the old version back, and KILL for what is left 10 seconds later.
-    (
-        sleep "$limit"
-        : > "$work/stopped"
-        signal_command TERM
-        sleep 10
-        signal_command KILL
-    ) > /dev/null 2>&1 &
-    watchdog_pid=$!
     { wait "$command_pid"; } 2> /dev/null
     command_status=$?
-    { kill "$watchdog_pid"; wait "$watchdog_pid"; } > /dev/null 2>&1
+    # Twice, because the first can miss a sleep the watchdog is just starting, and with KILL, which a
+    # process that is just starting cannot lose.
+    { kill -KILL -- "-$watchdog_pid"; wait "$watchdog_pid"; kill -KILL -- "-$watchdog_pid"; } > /dev/null 2>&1
     if [ -e "$work/stopped" ]; then
         kill -KILL -- "-$command_pid" 2> /dev/null
         echo "no answer in $limit seconds" > "$work/err"
