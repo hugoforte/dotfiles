@@ -142,8 +142,10 @@ function Get-UvToolVersions {
 # Which of the packages in Id have an upgrade, from what `winget list --upgrade-available --source
 # winget` prints: each with its Id and its Versions, "<installed> -> <available>". Found by the id
 # rather than by column, because the header is in the machine's language and a wide character in a
-# name shifts the columns. A version may be "< 1.2" or "7.2.5 (51704)"; versions in a shape not
-# known here are given as printed, so the upgrade is still reported.
+# name shifts the columns. The id's column is the last place in the row that holds it, and what
+# follows is versions: another id there means the first one was part of a display name. A version may
+# be "< 1.2" or "7.2.5 (51704)"; versions in a shape not known here are given as printed, so the
+# upgrade is still reported.
 function Get-WingetUpgrades {
     param(
         [Parameter(Mandatory)][AllowEmptyString()][string]$ListOutput,
@@ -153,7 +155,10 @@ function Get-WingetUpgrades {
     $version = '(?:[<>] )?\S+(?: \([^)]*\))?'
     foreach ($package in $Id) {
         $rows = @($ListOutput -split "`r?`n" | ForEach-Object {
-            if ($_ -match "\s$([regex]::Escape($package))\s+(\S.*)$") { $Matches[1].Trim() }
+            if ($_ -match "^.*\s$([regex]::Escape($package))\s+(\S.*)$") {
+                $rest = $Matches[1].Trim()
+                if ($rest -notmatch '(?:^|\s)[A-Za-z][\w+-]*\.[A-Za-z]') { $rest }
+            }
         } | Select-Object -Unique)
         foreach ($row in $rows) {
             $versions = if ($row -match "^($version)\s+($version)(?:\s+winget)?$") { "$($Matches[1]) -> $($Matches[2])" } else { $row -replace '\s+', ' ' }

@@ -320,6 +320,8 @@ Describe 'Get-WingetUpgrades' {
             'Zoom Workplace            Zoom.Zoom.EXE          7.2.5 (51704)    7.3.0 (55624)'
             'Python Launcher           Python.Launcher        < 3.14.7         3.15.3'
             'Vendor.App Helper         Vendor.App.Helper      1.0              2.0'
+            'The Vendor.App Helper     Vendor.App.Helper      1.0              2.0'
+            'Get Vendor.Named          Vendor.Named           1.0              2.0'
             'SDK 8.0.403 (x64)         Vendor.Sdk.8           8.0.403          8.0.428'
             'SDK 8.0.100 (x64)         Vendor.Sdk.8           8.0.100          8.0.428'
             'SDK 8.0.403 (x64)         Vendor.Sdk.8           8.0.403          8.0.428'
@@ -331,6 +333,7 @@ Describe 'Get-WingetUpgrades' {
     It 'reads <Id> as <Versions>' -TestCases @(
         @{ Id = 'Zoom.Zoom.EXE'; Versions = '7.2.5 (51704) -> 7.3.0 (55624)' }
         @{ Id = 'Python.Launcher'; Versions = '< 3.14.7 -> 3.15.3' }
+        @{ Id = 'Vendor.Named'; Versions = '1.0 -> 2.0' }
     ) {
         param($Id, $Versions)
         (Get-WingetUpgrades -ListOutput $list -Id $Id).Versions | Should -Be $Versions
