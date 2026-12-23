@@ -32,4 +32,5 @@ run, at most 4 hours later, catches up.
 
 Amended: once a day a run ends with `macos/upgrade-tools.sh`, which upgrades the npm CLIs marked
 `Upgrade` and reports the declared Homebrew packages that have an upgrade. It installs none of
-those: a running app is still never replaced.
+those: a running app is still never replaced. `macos/push-app-upgrades.sh` tells the phone of them,
+once per version and at most every 7 days.

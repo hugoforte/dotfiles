@@ -140,12 +140,13 @@ function Get-UvToolVersions {
 }
 
 # Which of the packages in Id have an upgrade, from what `winget list --upgrade-available --source
-# winget` prints: each with its Id and its Versions, "<installed> -> <available>". A row is read by
-# the columns of its table's header (name, id, version, available, and at times source), since a name
-# can hold an id and a version can hold spaces. The header is in the machine's language, so a column
-# is known by its place. winget can print a second table, with columns of its own. One space can
-# separate two titles or two words of one, so a header with another number of words than of columns
-# fails: its rows would be cut at the wrong places, and their packages left out unseen.
+# winget` prints: each with its Id, its Versions, "<installed> -> <available>", and the Available one
+# alone. A row is read by the columns of its table's header (name, id, version, available, and at
+# times source), since a name can hold an id and a version can hold spaces. The header is in the
+# machine's language, so a column is known by its place. winget can print a second table, with
+# columns of its own. One space can separate two titles or two words of one, so a header with another
+# number of words than of columns fails: its rows would be cut at the wrong places, and their
+# packages left out unseen.
 function Get-WingetUpgrades {
     param(
         [Parameter(Mandatory)][AllowEmptyString()][string]$ListOutput,
@@ -171,12 +172,12 @@ function Get-WingetUpgrades {
             $cells = @(1..3 | ForEach-Object {
                 $line.Substring($start[$_], [Math]::Min($start[$_ + 1], $line.Length) - $start[$_]).Trim()
             })
-            [pscustomobject]@{ Id = $cells[0]; Versions = "$($cells[1]) -> $($cells[2])" }
+            [pscustomobject]@{ Id = $cells[0]; Versions = "$($cells[1]) -> $($cells[2])"; Available = $cells[2] }
         }
     })
     foreach ($package in $Id) {
-        $rows | Where-Object { $_.Id -eq $package } | Select-Object -ExpandProperty Versions -Unique |
-            ForEach-Object { [pscustomobject]@{ Id = $package; Versions = $_ } }
+        $rows | Where-Object { $_.Id -eq $package } |
+            Select-Object @{ Name = 'Id'; Expression = { $package } }, Versions, Available -Unique
     }
 }
 

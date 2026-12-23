@@ -88,6 +88,9 @@ chmod +x "$node_bin/npm"
 
 HOME="$home"; export HOME
 RIG_ROOT="$work/no-rig"; export RIG_ROOT
+# Noon UTC, a time of day at which macos/push-app-upgrades.sh pushes.
+APP_UPGRADES_NOW=1797595200; export APP_UPGRADES_NOW
+TZ=UTC; export TZ
 PATH="$stubs:$PATH"; export PATH
 # A set NVM_DIR would have the upgrade step run this machine's own npm.
 unset NVM_DIR
@@ -113,6 +116,8 @@ assert_eq "it runs the sign-in check" "y" "$(says "$(cat "$log")" "check-sign-in
 assert_eq "and logs what it found" "y" "$(says "$(cat "$log")" "  sign-in me@example.com: no end date")"
 assert_eq "it runs the upgrade check" "y" "$(says "$(cat "$log")" "upgrade-tools.sh ok")"
 assert_eq "and logs an upgrade it found" "y" "$(says "$(cat "$log")" "  [!!] jq: upgrade available, 1.7 -> 1.8")"
+assert_eq "it then runs the phone push of that upgrade" "y" "$(says "$(cat "$log")" "push-app-upgrades.sh ok")"
+assert_eq "and logs why none went, with no overlay naming where to push" "y" "$(says "$(cat "$log")" "  no push: no overlay ships ai/claude/sign-in-alerts")"
 
 # --- what the pulls bring --------------------------------------------------------------------
 
@@ -140,6 +145,12 @@ out="$(sync)"; rc=$?
 assert_eq "a failed upgrade fails the run" "1" "$rc"
 assert_eq "and is logged with its reason" "y" "$(says "$(cat "$log")" "  [XX] a failed to upgrade")"
 git -C "$repo" checkout -q -- macos/upgrade-tools.sh
+
+printf 'echo "[XX] no token-key" >&2; exit 1\n' > "$repo/macos/push-app-upgrades.sh"
+out="$(sync)"; rc=$?
+assert_eq "an app upgrades push that cannot run fails the run" "1" "$rc"
+assert_eq "and is logged with its reason" "y" "$(says "$(cat "$log")" "  [XX] no token-key")"
+git -C "$repo" checkout -q -- macos/push-app-upgrades.sh
 
 git -C "$work/private" remote set-url origin "$work/gone.git"
 out="$(sync)"; rc=$?

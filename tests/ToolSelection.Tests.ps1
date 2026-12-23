@@ -349,7 +349,9 @@ Describe 'Get-WingetUpgrades' {
         @{ Id = 'Vendor.Pinned'; Versions = '1.0 -> 2.0' }
     ) {
         param($Id, $Versions)
-        (Get-WingetUpgrades -ListOutput $list -Id $Id).Versions | Should -Be $Versions
+        $upgrade = Get-WingetUpgrades -ListOutput $list -Id $Id
+        $upgrade.Versions | Should -Be $Versions
+        $upgrade.Available | Should -Be ($Versions -split ' -> ')[1]
     }
 
     It 'does not take a longer id, or a name, for the id asked about' {

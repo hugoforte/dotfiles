@@ -42,6 +42,7 @@ stub "$stubs/npm" "echo \"other-npm \$*\" >> '$calls'"
 stub "$node_bin/npm" "echo \"npm \$*\" >> '$calls'
 case \"\$1\" in
     ls) cat '$work/globals.json' ;;
+    root) echo '$home/.nvm/versions/node/v24.0.0/lib/node_modules' ;;
     view) if [ -e '$work/offline' ]; then echo 'npm error code ENOTFOUND' >&2; exit 1; fi; cat '$work/latest' ;;
     install) if [ -e '$work/install-fails' ]; then echo 'npm error code EACCES' >&2; exit 1; fi ;;
 esac"
@@ -233,6 +234,17 @@ assert_eq "and does not update itself, but does fetch the current versions" "out
 assert_eq "an app that updated itself is reported at the version it is now" "y" "$(says "$out" "editor: upgrade available, 1.147.0 -> 1.151.1")"
 assert_eq "one whose own version Homebrew cannot read is reported with that doubt" "y" \
     "$(says "$out" "drive: upgrade available, 134.0.1 -> 135.0.1, unless it has updated itself since Homebrew installed it")"
+found="$(dirname "$state")/app-upgrades.found"
+assert_eq "the ones reported are saved for the phone push, the doubt in a short form" "jq|1.7 -> 1.8|1.8
+bruno|3.1.0 -> 4.4.0|4.4.0
+tapped|1.0 -> 1.1|1.1
+editor|1.147.0 -> 1.151.1|1.151.1
+drive|134.0.1 -> 135.0.1 (unless self-updated)|135.0.1" "$(tr '\t' '|' < "$found")"
+rm "$found"
+upgrade --check > /dev/null
+assert_eq "but not by --check" "n" "$([ -e "$found" ] && echo y || echo n)"
+upgrade > /dev/null
+cp "$found" "$work/found.saved"
 
 # --- failures ----------------------------------------------------------------------------------
 
@@ -240,6 +252,7 @@ rm -f "$state"
 touch "$work/offline"
 out="$(upgrade --daily)"; rc=$?
 assert_eq "an offline Mac is no failure" "0" "$rc"
+assert_eq "and keeps what the last lookup that answered found" "$(cat "$work/found.saved")" "$(cat "$found")"
 assert_eq "npm's failed lookup is a warning with its reason" "y" "$(says "$out" "[!!] could not compare @usebruno/cli 4.9.0 with npm's latest: npm error code ENOTFOUND")"
 assert_eq "and so is Homebrew's" "y" "$(says "$out" "[!!] could not ask Homebrew for upgrades: Error: Failed to download")"
 assert_eq "and nothing is installed" "0" "$(called '^npm install')"
@@ -284,6 +297,77 @@ assert_eq "a lookup that never answers is stopped at its limit" "y" "$([ "$took"
 assert_eq "and is a warning that says so, not a failure" "y0" "$(says "$out" "could not ask Homebrew for upgrades: no answer in 1 seconds")$rc"
 cp "$work/brew.saved" "$stubs/brew"
 cp "$REPO_ROOT/macos/upgrade-tools.sh" "$repo/macos/upgrade-tools.sh"
+
+# --- An npm upgrade that is stopped --------------------------------------------------------------
+
+# An npm install that never ends, and starts a process that would go on without it. The limit is cut
+# to two seconds in a copy of the script.
+unfinished="$home/Library/Application Support/dotfiles/upgrades.unfinished"
+modules="$home/.nvm/versions/node/v24.0.0/lib/node_modules"
+cp "$node_bin/npm" "$work/npm.saved"
+stub "$node_bin/npm" "case \"\$1\" in
+    install) echo \"npm \$*\" >> '$calls'; (sleep 6; touch '$work/survived') & sleep 30 ;;
+    *) exec '$work/npm.saved' \"\$@\" ;;
+esac"
+sed 's/within 300 npm/within 2 npm/' "$REPO_ROOT/macos/upgrade-tools.sh" > "$repo/macos/upgrade-tools.sh"
+rm -f "$state"
+started="$(date +%s)"
+out="$(upgrade --daily)"; rc=$?
+took=$(($(date +%s) - started))
+assert_eq "an npm upgrade that never ends is stopped at its limit, and fails the run" "y1" "$([ "$took" -lt 25 ] && echo y || echo "n ($took s)")$rc"
+assert_eq "and the log says the tool may not run" "y" \
+    "$(says "$out" "@usebruno/cli failed to upgrade, 4.9.0 -> 4.10.0: no answer in 2 seconds ; it may not run until the next sync has installed it again")"
+assert_eq "and it is noted as unfinished" "@usebruno/cli" "$(cat "$unfinished" 2> /dev/null)"
+sleep 7
+assert_eq "and the processes it started are stopped too" "n" "$([ -e "$work/survived" ] && echo y || echo n)"
+
+# The time limit's own processes must not outlive what they limit. Left behind, they would signal the
+# command's process id once the limit is up, when that id can be another program's. The npm install
+# here notes each TERM and goes on, and sleep notes its process id.
+stub "$node_bin/npm" "case \"\$1\" in
+    install) echo \"npm \$*\" >> '$calls'; trap \"echo stopped >> '$work/stops'\" TERM; for i in 1 2 3 4 5 6; do sleep 1; done ;;
+    *) exec '$work/npm.saved' \"\$@\" ;;
+esac"
+real_sleep="$(command -v sleep)"
+stub "$stubs/sleep" "echo \$\$ >> '$work/sleeps'; exec '$real_sleep' \"\$@\""
+sed 's/within 300 npm/within 3 npm/' "$REPO_ROOT/macos/upgrade-tools.sh" > "$repo/macos/upgrade-tools.sh"
+rm -f "$unfinished"; : > "$calls"
+(cd "$work" && exec sh "$repo/macos/upgrade-tools.sh") > /dev/null 2>&1 &
+run_pid=$!
+waited=0
+while [ "$(called '^npm install')" = "0" ] && [ "$waited" -lt 20 ]; do "$real_sleep" 1; waited=$((waited + 1)); done
+kill -TERM "$run_pid"
+wait "$run_pid"
+"$real_sleep" 5
+assert_eq "a run that is stopped stops its npm upgrade, and once only" "stopped" "$(cat "$work/stops" 2> /dev/null)"
+assert_eq "which stays noted as unfinished" "@usebruno/cli" "$(cat "$unfinished" 2> /dev/null)"
+
+cp "$work/npm.saved" "$node_bin/npm"
+cp "$REPO_ROOT/macos/upgrade-tools.sh" "$repo/macos/upgrade-tools.sh"
+rm -f "$work/sleeps"
+upgrade > /dev/null
+"$real_sleep" 1
+left=0
+for pid in $(cat "$work/sleeps" 2> /dev/null); do
+    if kill -0 "$pid" 2> /dev/null; then left=$((left + 1)); kill "$pid"; fi
+done
+assert_eq "a run that ends leaves no time limit waiting" "0" "$left"
+rm "$stubs/sleep"
+
+# What a stopped upgrade leaves: the tool gone, or npm listing the new version with no command there.
+for left in gone listed; do
+    printf '@usebruno/cli\nno-longer-marked\n' > "$unfinished"
+    date '+%Y-%m-%d' > "$state"
+    if [ "$left" = "gone" ]; then echo '{"dependencies":{}}' > "$work/globals.json"; else installed 4.10.0; fi
+    mkdir -p "$modules/@usebruno/.cli-AbCd1234" "$modules/@usebruno/cli" "$modules/.bin-AbCd1234"
+    out="$(upgrade --daily)"; rc=$?
+    assert_eq "an unfinished upgrade is made again by the next sync, the tool $left" "01" "$rc$(called '^npm install -g @usebruno/cli@4.10.0')"
+    assert_eq "and the log says why" "y" "$(says "$out" "the last upgrade of @usebruno/cli did not finish")"
+    assert_eq "npm's leftover copy, which would fail it, is removed, and nothing else is" "ynn" \
+        "$([ -e "$modules/@usebruno/.cli-AbCd1234" ] && echo n || echo y)$([ -e "$modules/@usebruno/cli" ] && echo n || echo y)$([ -e "$modules/.bin-AbCd1234" ] && echo n || echo y)"
+    assert_eq "once it succeeds, nothing is unfinished" "n" "$([ -e "$unfinished" ] && echo y || echo n)"
+done
+installed 4.9.0
 
 # --- --daily and --check -----------------------------------------------------------------------
 

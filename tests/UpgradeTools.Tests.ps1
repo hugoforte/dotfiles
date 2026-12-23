@@ -69,6 +69,7 @@ Describe 'upgrade-tools.ps1' {
             'if "%1"=="ls" goto ls'
             'if exist "%~dp0offline" goto offline'
             'if "%1"=="view" type "%~dp0latest.txt" & exit /b 0'
+            'if exist "%~dp0install-hangs" ping -n 40 127.0.0.1 >nul'
             'if exist "%~dp0install-fails" echo npm error code EPERM 1>&2& exit /b 1'
             'exit /b 0'
             ':ls'
@@ -161,6 +162,25 @@ Describe 'upgrade-tools.ps1' {
         (Invoke-Upgrade).Output | Should -Not -Match 'Vendor\.(Extra|NotHere)'
     }
 
+    It 'saves the declared apps it found for the phone push, and only a lookup that answered replaces them' {
+        $found = Join-Path $appData 'dotfiles\app-upgrades.found'
+        $null = Invoke-Upgrade -Arguments '-Check'
+        Test-Path -LiteralPath $found | Should -BeFalse
+
+        $null = Invoke-Upgrade
+        Get-Content -LiteralPath $found | Should -Be "Vendor.App`t3.1.0 -> 4.4.0`t4.4.0"
+
+        Set-StubFile 'offline' ''
+        $null = Invoke-Upgrade
+        Get-Content -LiteralPath $found | Should -Be "Vendor.App`t3.1.0 -> 4.4.0`t4.4.0"
+
+        Remove-Item -LiteralPath (Join-Path $stubs 'offline')
+        Set-StubFile 'none' ''
+        $null = Invoke-Upgrade
+        Test-Path -LiteralPath $found | Should -BeTrue
+        Get-Content -LiteralPath $found | Should -BeNullOrEmpty
+    }
+
     It 'takes winget finding nothing to upgrade for an answer, not a failure' {
         Set-StubFile 'none' ''
 
@@ -233,6 +253,43 @@ Describe 'upgrade-tools.ps1' {
         $run.Output | Should -Match ([regex]::Escape('[!!] @scope/marked failed to upgrade, 4.9.0 -> 4.10.0: npm error code EPERM'))
         $run.Output | Should -Match 'Vendor\.App: upgrade available'
         (Invoke-Upgrade -Arguments '-Daily').Calls -match '^npm install' | Should -HaveCount 1
+    }
+
+    It 'stops an upgrade that never ends at its limit, fails, and notes it as unfinished' {
+        Set-StubFile 'install-hangs' ''
+        $script = Join-Path $dotfiles 'powershell\upgrade-tools.ps1'
+        $source = Get-Content -LiteralPath $script -Raw
+        # The limit cut to two seconds in the fixture's copy.
+        Set-Content -LiteralPath $script -Value $source.Replace('-Seconds 300 -Command npm', '-Seconds 2 -Command npm') -Encoding utf8
+
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $run = Invoke-Upgrade -Arguments '-Daily'
+
+        $watch.Elapsed.TotalSeconds | Should -BeLessThan 30
+        $run.Exit | Should -Be 1
+        $run.Output | Should -Match ([regex]::Escape('[!!] @scope/marked failed to upgrade, 4.9.0 -> 4.10.0: npm gave no answer in 2 seconds; it may not run until the next sync has installed it again'))
+        Get-Content -LiteralPath (Join-Path $appData 'dotfiles\upgrades.unfinished') | Should -Be '@scope/marked'
+    }
+
+    It 'makes an unfinished upgrade again on the next sync, whatever npm lists: <Listed>' -TestCases @(
+        @{ Listed = 'the tool gone'; Npm = @{ '@scope/unmarked' = '1.0.0' } }
+        @{ Listed = 'the new version'; Npm = @{ '@scope/marked' = '4.10.0' } }
+    ) {
+        param($Npm)
+        Set-Versions -Npm $Npm -Latest '4.10.0' -Winget @()
+        $state = Join-Path $appData 'dotfiles'
+        New-Item -ItemType Directory -Path $state | Out-Null
+        Set-Content -LiteralPath (Join-Path $state 'upgrades.unfinished') -Value '@scope/marked', '@scope/no-longer-marked'
+        # A clean run earlier the same day.
+        Set-Content -LiteralPath (Join-Path $state 'upgrades.state') -Value (Get-Date -Format 'yyyy-MM-dd')
+
+        $run = Invoke-Upgrade -Arguments '-Daily'
+
+        $run.Exit | Should -Be 0 -Because $run.Output
+        $run.Output | Should -Match ([regex]::Escape('[!!] the last upgrade of @scope/marked did not finish'))
+        $run.Calls -match '^npm install -g @scope/marked@4\.10\.0' | Should -HaveCount 1
+        Join-Path $state 'upgrades.unfinished' | Should -Not -Exist
+        (Invoke-Upgrade -Arguments '-Daily').Calls | Should -BeNullOrEmpty
     }
 
     It 'asks nothing more the same day under -Daily, and asks again without it' {
