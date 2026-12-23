@@ -1,0 +1,184 @@
+#!/bin/sh
+
+# Upgrades the npm tools marked Upgrade = $true in powershell/tools.psd1, here or in an overlay, and
+# reports which declared Homebrew packages have an upgrade: powershell/upgrade-tools.ps1's contract
+# in sh. A Homebrew upgrade is never installed here: the app may be open with unsaved work.
+#
+#   macos/upgrade-tools.sh          upgrade the marked npm tools; report Homebrew upgrades
+#   macos/upgrade-tools.sh --check  report only; exit 1 if a marked tool is behind or a lookup failed
+#   macos/upgrade-tools.sh --daily  do nothing if a run today already finished cleanly (macos/sync.sh)
+#
+# Only the npm of nvm's default Node is asked and changed, so a copy of the same tool under another
+# Node, such as Homebrew's, is left alone. A marked tool that is not installed there is not
+# installed: that is an overlay's macos/bootstrap.sh's to do.
+#
+# Each lookup has a time limit, and one that fails (an offline Mac) is a warning, not a failure, and
+# is tried again on the next sync. So is a failed upgrade, which exits 1.
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+. "$REPO/ai/helpers/output.sh"
+. "$REPO/ai/helpers/overlays.sh"
+
+MODE=upgrade
+DAILY=false
+case "${1:-}" in
+    '') ;;
+    --check) MODE=check ;;
+    --daily) DAILY=true ;;
+    *) die "Unknown option: $1 (usage: $0 [--check | --daily])" ;;
+esac
+# nvm.sh reads the arguments of the script that sources it.
+set --
+
+STATE="$HOME/Library/Application Support/dotfiles/upgrades"
+TODAY="$(date '+%Y-%m-%d')"
+if [ "$DAILY" = "true" ] && [ "$(cat "$STATE" 2> /dev/null)" = "$TODAY" ]; then exit 0; fi
+
+command -v jq > /dev/null 2>&1 || die "jq not found; install it (brew install jq)"
+overlays_load "$REPO" || exit 1
+
+work="$(mktemp -d)" || die "could not make a temporary folder"
+trap 'rm -rf "$work"' EXIT INT TERM
+
+BEHIND=0
+UNREAD=0
+FAILED=0
+
+# within <seconds> <command> [args...]: run the command, killed once it has run that long, and give
+# its exit status. Its output goes to $work/out and $work/err: files, because a process it started
+# and left behind would hold a pipe open, and the reader with it. macOS has no timeout(1).
+within() {
+    limit="$1"; shift
+    "$@" > "$work/out" 2> "$work/err" < /dev/null &
+    command_pid=$!
+    ( sleep "$limit"; echo "no answer in $limit seconds" >> "$work/err"; kill -KILL "$command_pid" ) > /dev/null 2>&1 &
+    watchdog_pid=$!
+    { wait "$command_pid"; } 2> /dev/null
+    command_status=$?
+    { kill "$watchdog_pid"; wait "$watchdog_pid"; } > /dev/null 2>&1
+    return "$command_status"
+}
+
+# reason: the first lines the last command run by within wrote to stderr, on one line
+reason() { grep -v '^[[:space:]]*$' "$work/err" | head -n 3 | tr '\n' ' '; }
+
+# version_lt <a> <b>: whether release a is older than b, as macos/install-cswap-agent.sh compares.
+version_lt() {
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        n = split(a, x, "."); m = split(b, y, ".")
+        for (i = 1; i <= (n > m ? n : m); i++) {
+            p = x[i] + 0; q = y[i] + 0
+            if (p < q) exit 0
+            if (p > q) exit 1
+        }
+        exit 1
+    }'
+}
+
+# --- npm tools marked Upgrade --------------------------------------------------------------------
+
+# The Id of every entry with a line Upgrade = $true. A manifest refuses one on any but an npm entry.
+overlay_sources powershell/tools.psd1 | while IFS= read -r manifest; do
+    awk -F"'" '/^[[:space:]]*#/ { next }
+         /@\{ Id = / { id = $2 }
+         /^[[:space:]]*Upgrade = \$true/ { print id }' "$manifest"
+done > "$work/marked"
+
+# use_nvm_node: put the npm of nvm's default Node first on PATH, or return 1. nvm is a shell
+# function, from Homebrew's copy or its own installer's.
+use_nvm_node() {
+    NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; export NVM_DIR
+    nvm_sh="$(brew --prefix nvm 2> /dev/null)/nvm.sh"
+    [ -s "$nvm_sh" ] || nvm_sh="$NVM_DIR/nvm.sh"
+    [ -s "$nvm_sh" ] || return 1
+    # Its status is not read: it is non-zero when there is no default Node, which nvm use says too.
+    . "$nvm_sh" > /dev/null 2>&1
+    nvm use --silent default > /dev/null 2>&1 || return 1
+    case "$(command -v npm)" in "$NVM_DIR"/*) return 0 ;; *) return 1 ;; esac
+}
+
+if [ ! -s "$work/marked" ]; then
+    :
+elif ! use_nvm_node; then
+    warning "nvm has no default Node, so no npm tool was checked"
+else
+    # The exit status is not read: npm ls exits 1 over any problem in the tree, and still answers.
+    within 60 npm ls -g --depth=0 --json
+    if ! jq -e 'type == "object"' "$work/out" > /dev/null 2>&1; then
+        warning "could not list the installed npm packages, so none was upgraded: $(reason)"
+        UNREAD=1
+        : > "$work/marked"
+    fi
+    mv "$work/out" "$work/globals"
+    # Read from fd 3, not stdin, which npm may read.
+    while IFS= read -r id <&3; do
+        installed="$(jq -r --arg id "$id" '.dependencies[$id].version // empty' "$work/globals" | tr -d '\r')"
+        if [ -z "$installed" ]; then
+            info "$id is not installed under nvm's Node; skipped"
+            continue
+        fi
+        latest=""
+        within 60 npm view "$id" version --fetch-retries=0 && latest="$(tr -d '\r' < "$work/out")"
+        case "$latest" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) warning "could not compare $id $installed with npm's latest: $(reason)"; UNREAD=1; continue ;;
+        esac
+        if ! version_lt "$installed" "$latest"; then
+            success "$id $installed"
+        elif [ "$MODE" = "check" ]; then
+            warning "$id: upgrade available, $installed -> $latest; the sync installs it"
+            BEHIND=1
+        # Not under a time limit of its own: stopped halfway, npm leaves the package half replaced.
+        elif npm install -g "$id@$latest" --fetch-retries=1 --fetch-timeout=60000 < /dev/null > "$work/out" 2> "$work/err"; then
+            success "Upgraded $id $installed -> $latest"
+        else
+            error "$id failed to upgrade, $installed -> $latest: $(reason)"
+            FAILED=1
+        fi
+    done 3< "$work/marked"
+fi
+
+# --- Homebrew packages: reported, never installed ------------------------------------------------
+
+machine_brewfile="$(overlay_sources "machines/{KEY}.Brewfile")" || exit 1
+{ overlay_sources macos/Brewfile; printf '%s\n' "$machine_brewfile"; } | grep . > "$work/brewfiles"
+
+if [ -s "$work/brewfiles" ] && command -v brew > /dev/null 2>&1; then
+    : > "$work/declared"
+    # Compared without the tap, which a Brewfile may name and brew outdated leaves off a cask.
+    while IFS= read -r brewfile <&3; do
+        if HOMEBREW_NO_AUTO_UPDATE=1 within 60 brew bundle list --formula --cask --file="$brewfile"; then
+            sed 's|.*/||' "$work/out" >> "$work/declared"
+        else
+            warning "could not read $brewfile: $(reason)"
+            UNREAD=1
+        fi
+    done 3< "$work/brewfiles"
+
+    # --greedy-auto-updates adds the casks that update themselves, which brew leaves out; for most it
+    # compares the app's own version. Not --greedy, which also downloads each version :latest cask
+    # to compare it, and has no version to report for one.
+    if within 180 brew outdated --json=v2 --greedy-auto-updates &&
+        jq -r '(.formulae + .casks)[] | select(.pinned != true) | [.name, (.installed_versions | join(", ")), .current_version] | @tsv' \
+            "$work/out" 2>> "$work/err" | tr -d '\r' > "$work/outdated" && jq -e '.casks' "$work/out" > /dev/null 2>&1; then
+        while IFS="$(printf '\t')" read -r name installed available; do
+            grep -Fxq -e "${name##*/}" "$work/declared" || continue
+            warning "$name: upgrade available, $installed -> $available"
+        done < "$work/outdated"
+    else
+        warning "could not ask Homebrew for upgrades: $(reason)"
+        UNREAD=1
+    fi
+fi
+
+if [ "$MODE" = "check" ]; then
+    [ "$BEHIND$UNREAD" = "00" ]
+    exit
+fi
+if [ "$UNREAD$FAILED" = "00" ]; then
+    mkdir -p "$(dirname "$STATE")"
+    printf '%s\n' "$TODAY" > "$STATE"
+fi
+[ "$FAILED" = "0" ]

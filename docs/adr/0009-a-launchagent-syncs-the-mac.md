@@ -29,3 +29,7 @@ Two things differ from the Windows task and are deliberate. A LaunchAgent starts
 relying on a shell profile. And launchd has no start delay like the task's two minutes after
 logon, so the first run at login may find no network; its failed pull is logged, and the next
 run, at most 4 hours later, catches up.
+
+Amended: once a day a run ends with `macos/upgrade-tools.sh`, which upgrades the npm CLIs marked
+`Upgrade` and reports the declared Homebrew packages that have an upgrade. It installs none of
+those: a running app is still never replaced.

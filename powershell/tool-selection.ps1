@@ -1,6 +1,6 @@
 # Which manifest entries a machine gets, and the pure parts of the github-release, download and uv
-# install methods.
-# Dot-sourced by install-tools.ps1.
+# install methods and of the upgrade check.
+# Dot-sourced by install-tools.ps1 and upgrade-tools.ps1.
 #
 # An entry with Optional = '<name>' belongs to that option. A machine opts into it by listing the
 # name under OptionalTools in ai/secrets/machine.local.psd1 (git-ignored) or in an overlay's
@@ -26,7 +26,8 @@ function Get-OptedInOptionList {
 # that does not exist contributes nothing. The same Id twice is an error naming where each was
 # declared, because installing either would be a guess. An entry's Configure is written relative
 # to the root of the repo that declares it (the folder holding its powershell/), and comes back
-# as a full path; a script that is not there is an error naming the manifest.
+# as a full path; a script that is not there is an error naming the manifest. So is Upgrade on an
+# entry npm does not install, which would otherwise be a mark that does nothing.
 function Get-MergedToolManifest {
     param([Parameter(Mandatory)][string[]]$Path)
 
@@ -39,6 +40,9 @@ function Get-MergedToolManifest {
                 throw "tool '$($tool.Id)' is declared in both $($seen[$tool.Id]) and $file"
             }
             $seen[$tool.Id] = $file
+            if ($tool.Upgrade -and $tool.Source -ne 'npm') {
+                throw "tool '$($tool.Id)': only an npm entry can have Upgrade, declared in $file"
+            }
             if ($tool.Configure) {
                 if ($tool.Source -eq 'manual') {
                     throw "tool '$($tool.Id)': a manual entry is never installed, so its Configure would never run, declared in $file"
@@ -133,6 +137,29 @@ function Get-UvToolVersions {
         if ($line -match '^(\S+) v(\d\S*)') { $versions[$Matches[1]] = $Matches[2] }
     }
     return $versions
+}
+
+# Which of the packages in Id have an upgrade, from what `winget list --upgrade-available --source
+# winget` prints: each with its Id and its Versions, "<installed> -> <available>". Found by the id
+# rather than by column, because the header is in the machine's language and a wide character in a
+# name shifts the columns. A version may be "< 1.2" or "7.2.5 (51704)"; versions in a shape not
+# known here are given as printed, so the upgrade is still reported.
+function Get-WingetUpgrades {
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ListOutput,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Id
+    )
+
+    $version = '(?:[<>] )?\S+(?: \([^)]*\))?'
+    foreach ($package in $Id) {
+        $rows = @($ListOutput -split "`r?`n" | ForEach-Object {
+            if ($_ -match "\s$([regex]::Escape($package))\s+(\S.*)$") { $Matches[1].Trim() }
+        } | Select-Object -Unique)
+        foreach ($row in $rows) {
+            $versions = if ($row -match "^($version)\s+($version)(?:\s+winget)?$") { "$($Matches[1]) -> $($Matches[2])" } else { $row -replace '\s+', ' ' }
+            [pscustomobject]@{ Id = $package; Versions = $versions }
+        }
+    }
 }
 
 # The processes, of those given (Win32_Process objects, or anything with an ExecutablePath), that

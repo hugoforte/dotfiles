@@ -7,10 +7,11 @@
 #                                  Configure scripts still run
 #   install-tools.ps1 -PassThru    also return the result object, for a caller that reads it
 #
-# Idempotent: entries install only when missing. Nothing is ever upgraded or uninstalled -
+# Idempotent: entries install only when missing. Nothing is upgraded or uninstalled here -
 # a program on the machine and not in the manifest was installed on purpose - except a uv tool
-# older than its entry's MinVersion, which is reinstalled when no copy of it is running. An entry with a
-# Configure script has it run once the program is present, on every run.
+# older than its entry's MinVersion, which is reinstalled when no copy of it is running. Upgrading
+# the npm entries marked Upgrade, and reporting winget upgrades, is upgrade-tools.ps1's. An entry
+# with a Configure script has it run once the program is present, on every run.
 #
 # Optional entries install only on a machine that opts into them, in machine.local.psd1 or in an
 # overlay's machines/<KEY>.psd1: see tool-selection.ps1.

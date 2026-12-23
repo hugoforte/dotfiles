@@ -28,13 +28,13 @@ function Write-Log {
 # The child reports through Write-Host too, but that is the information stream and does not
 # survive the call - the result does.
 function Write-ResultLog {
-    param([psobject]$Result)
+    param([psobject]$Result, [string[]]$Kinds = @('Warn', 'Error', 'Todo'))
     if (-not $Result) {
         Write-Log "no result returned (the script exited before reporting one)"
         return
     }
     Write-Log (Get-ResultSummary $Result)
-    foreach ($line in (Get-ResultLines $Result -Kinds Warn, Error, Todo)) { Write-Log "  $line" }
+    foreach ($line in (Get-ResultLines $Result -Kinds $Kinds)) { Write-Log "  $line" }
 }
 
 function Find-Sh {
@@ -248,6 +248,15 @@ try {
         $signInFailed = $true
     }
 
+    # Upgrades: the npm entries marked Upgrade are upgraded, winget's are only reported, once a day.
+    # Last, because the task stops the whole sync after 10 minutes and these lookups wait on the
+    # network. An upgrade that was made is logged too, since nobody watched it.
+    $upgradesResult = & (Join-Path $PSScriptRoot "upgrade-tools.ps1") -Daily -Quiet -PassThru
+    $upgradesExit = $LASTEXITCODE
+    Write-ResultLog $upgradesResult -Kinds Change, Warn, Error, Todo
+    $upgradesFailed = $upgradesExit -ne 0
+    if ($upgradesFailed) { Write-Log "upgrade-tools.ps1 exited $upgradesExit" }
+
     if ($secretsExit -ne 0) { exit 1 }
 
     if ($overlayPullFailed) {
@@ -272,6 +281,10 @@ try {
     }
     if ($awsFailed) {
         Write-Log "sync finished, but ~/.aws/config could not be written (above)"
+        exit 1
+    }
+    if ($upgradesFailed) {
+        Write-Log "sync finished, but upgrade-tools.ps1 failed (above)"
         exit 1
     }
 }

@@ -55,3 +55,37 @@ Describe 'Invoke-Native' {
         (Invoke-Native git -C $repo rev-parse --is-inside-work-tree).Output | Should -Be 'true'
     }
 }
+
+Describe 'Invoke-NativeWithin' {
+    BeforeEach { $ErrorActionPreference = 'Stop' }
+
+    It 'gives the exit code, stdout alone, and both together' {
+        $script = Join-Path $TestDrive 'both.cmd'
+        Set-Content -LiteralPath $script -Value '@echo off', 'echo answer', 'echo noise 1>&2', 'exit /b 3' -Encoding ascii
+
+        $run = Invoke-NativeWithin -Seconds 30 -Command $script -Arguments 'x'
+
+        $run.Ok | Should -BeFalse
+        $run.ExitCode | Should -Be 3
+        $run.StdOut | Should -Be 'answer'
+        $run.Output | Should -Match 'noise'
+    }
+
+    It 'stops a command that does not answer in time, with what it started' {
+        # cmd starts ping, so stopping cmd alone would leave ping running.
+        $script = Join-Path $TestDrive 'hang.cmd'
+        Set-Content -LiteralPath $script -Value '@echo off', 'ping -n 60 127.0.0.77' -Encoding ascii
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+
+        $run = Invoke-NativeWithin -Seconds 2 -Command $script -Arguments 'x'
+
+        $clock.Elapsed.TotalSeconds | Should -BeLessThan 30
+        $run.Ok | Should -BeFalse
+        $run.Output | Should -Match 'gave no answer in 2 seconds'
+        @(Get-CimInstance Win32_Process -Filter "Name = 'PING.EXE'" | Where-Object { $_.CommandLine -match '127\.0\.0\.77' }) | Should -HaveCount 0
+    }
+
+    It 'is not Ok when the command does not exist' {
+        (Invoke-NativeWithin -Seconds 5 -Command no-such-command-here -Arguments 'x').Ok | Should -BeFalse
+    }
+}

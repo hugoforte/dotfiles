@@ -1,4 +1,5 @@
-﻿# The tools and programs a machine of mine needs. Read by install-tools.ps1.
+﻿# The tools and programs a machine of mine needs. Read by install-tools.ps1 and
+# upgrade-tools.ps1.
 #
 # Every entry is a hashtable:
 #
@@ -11,7 +12,9 @@
 #   Url         optional, for manual entries that need a page
 #   MinVersion  optional, on a uv entry: the oldest release it accepts. An older installed one
 #               counts as missing and is reinstalled at this version or newer
-#   Configure   optional, not on a manual entry: a script, relative to the root of the repo whose
+#   Upgrade     optional, on an npm entry: $true to have the sync install npm's latest version
+#               whenever it is newer than the installed one, on the Mac too
+#   Configure  optional, not on a manual entry: a script, relative to the root of the repo whose
 #               manifest declares it, run once the program is present to set it up, on every run,
 #               the sync's included. It takes -Check, changes only what has drifted, and exits
 #               non-zero on failure, or under -Check on drift
@@ -30,9 +33,10 @@
 # installer's file name), Sha256 (the installer's, which it must match before it runs),
 # InstallArgs and Present as above.
 #
-# Entries install only when missing; nothing here is ever upgraded or uninstalled by the
-# installer, except a uv tool older than its entry's MinVersion, when no copy of it is running.
-# Add a tool, push, and every machine picks it up on its next sync.
+# Entries install only when missing, and nothing is ever uninstalled. Two kinds are upgraded: a uv
+# tool older than its entry's MinVersion, when no copy of it is running, and an npm entry marked
+# Upgrade. For a winget entry the sync only reports an upgrade, once a day: the app may be open with
+# unsaved work. Add a tool, push, and every machine picks it up on its next sync.
 #
 # Every machine gets every entry, except optional ones: a machine opts into an option by listing
 # its name under OptionalTools in an overlay's machines/<KEY>.psd1 or in
@@ -117,6 +121,7 @@
 
         @{ Id = '@usebruno/cli'
            Source = 'npm'
+           Upgrade = $true
            Note = 'Bruno API client CLI' }
 
         @{ Id = '@playwright/cli'

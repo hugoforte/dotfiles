@@ -124,6 +124,14 @@ Describe 'Get-MergedToolManifest' {
         { Get-MergedToolManifest -Path $overlay } | Should -Throw "*$overlay*"
     }
 
+    It 'takes Upgrade on an npm entry, and refuses it on any other, naming the manifest' {
+        $npm = New-LocalFile "@{ Tools = @( @{ Id = 'a'; Source = 'npm'; Upgrade = `$true } ) }"
+        $winget = New-LocalFile "@{ Tools = @( @{ Id = 'Vendor.App'; Source = 'winget'; Upgrade = `$true } ) }"
+
+        (Get-MergedToolManifest -Path $npm).Upgrade | Should -BeTrue
+        { Get-MergedToolManifest -Path $winget } | Should -Throw "*'Vendor.App'*only an npm entry can have Upgrade*$winget*"
+    }
+
     Context 'an entry with Configure' {
 
         BeforeAll {
@@ -299,6 +307,53 @@ Describe 'Get-UvToolVersions' {
 
     It 'has no versions for empty output' {
         (Get-UvToolVersions -ListOutput '').Count | Should -Be 0
+    }
+}
+
+Describe 'Get-WingetUpgrades' {
+
+    BeforeAll {
+        # As winget 1.30 prints it, some rows shortened.
+        $list = @(
+            'Name                      Id                     Version          Available'
+            '------------------------------------------------------------------------------'
+            'Zoom Workplace            Zoom.Zoom.EXE          7.2.5 (51704)    7.3.0 (55624)'
+            'Python Launcher           Python.Launcher        < 3.14.7         3.15.3'
+            'Vendor.App Helper         Vendor.App.Helper      1.0              2.0'
+            'SDK 8.0.403 (x64)         Vendor.Sdk.8           8.0.403          8.0.428'
+            'SDK 8.0.100 (x64)         Vendor.Sdk.8           8.0.100          8.0.428'
+            'SDK 8.0.403 (x64)         Vendor.Sdk.8           8.0.403          8.0.428'
+            'Odd                       Vendor.Odd             1.0 beta 2       2.0'
+            '7 upgrades available.'
+        ) -join "`r`n"
+    }
+
+    It 'reads <Id> as <Versions>' -TestCases @(
+        @{ Id = 'Zoom.Zoom.EXE'; Versions = '7.2.5 (51704) -> 7.3.0 (55624)' }
+        @{ Id = 'Python.Launcher'; Versions = '< 3.14.7 -> 3.15.3' }
+    ) {
+        param($Id, $Versions)
+        (Get-WingetUpgrades -ListOutput $list -Id $Id).Versions | Should -Be $Versions
+    }
+
+    It 'does not take a longer id, or a name, for the id asked about' {
+        Get-WingetUpgrades -ListOutput $list -Id 'Vendor.App' | Should -BeNullOrEmpty
+    }
+
+    It 'gives a package installed in several versions once per version' {
+        (Get-WingetUpgrades -ListOutput $list -Id 'Vendor.Sdk.8').Versions | Should -Be @('8.0.403 -> 8.0.428', '8.0.100 -> 8.0.428')
+    }
+
+    It 'gives versions it cannot tell apart as printed, rather than leaving the package out' {
+        (Get-WingetUpgrades -ListOutput $list -Id 'Vendor.Odd').Versions | Should -Be '1.0 beta 2 2.0'
+    }
+
+    It 'leaves out the source column, which winget prints when it lists several sources' {
+        (Get-WingetUpgrades -ListOutput 'App  Vendor.App  1.0  2.0  winget' -Id 'Vendor.App').Versions | Should -Be '1.0 -> 2.0'
+    }
+
+    It 'finds none in empty output' {
+        Get-WingetUpgrades -ListOutput '' -Id 'Vendor.App' | Should -BeNullOrEmpty
     }
 }
 

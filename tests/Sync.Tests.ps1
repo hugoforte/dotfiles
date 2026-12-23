@@ -1,6 +1,6 @@
 # powershell/sync.ps1, run as the scheduled task runs it, against a dotfiles clone and an overlay
 # repo clone whose origins are bare repos under TestDrive:, so the pulls are real. The steps that
-# reach past the fixture (install-tools.ps1, deploy-secrets.ps1, the user PATH) are stubs, and
+# reach past the fixture (install-tools.ps1, upgrade-tools.ps1, deploy-secrets.ps1, the user PATH) are stubs, and
 # USERPROFILE and LOCALAPPDATA point into TestDrive:.
 
 BeforeAll {
@@ -53,6 +53,14 @@ Describe 'sync.ps1' {
         Copy-Item (Join-Path $repoRoot 'powershell\*.ps1') (Join-Path $seed 'powershell')
         Set-Content -LiteralPath (Join-Path $seed 'powershell\install-tools.ps1') -Value '[pscustomobject]@{ Ok = 1 }; exit 0'
         Set-Content -LiteralPath (Join-Path $seed 'powershell\deploy-secrets.ps1') -Value '[pscustomobject]@{ Ok = 1 }; exit 0'
+        # Exits as the file beside it says, so a test can have it fail.
+        $upgradesExit = Join-Path $TestDrive 'upgrades-exit.txt'
+        Set-Content -LiteralPath $upgradesExit -Value 0
+        Set-Content -LiteralPath (Join-Path $seed 'powershell\upgrade-tools.ps1') -Value @(
+            'param([switch]$Daily, [switch]$Quiet, [switch]$PassThru)'
+            '[pscustomobject]@{ Name = "upgrade-tools.ps1"; Changed = 1; Messages = @([pscustomobject]@{ Kind = "Change"; Message = "upgraded a 1 -> 2, daily $Daily" }) }'
+            "exit [int](Get-Content -LiteralPath '$upgradesExit')"
+        )
         Set-Content -LiteralPath (Join-Path $seed 'powershell\sign-in-check.ps1') -Value 'function Invoke-SignInCheckHere { param($RepoPath) [pscustomobject]@{ Lines = @("sign-in me@example.com: ends 2027-01-10", "no sign-ins due") } }'
         Set-Content -LiteralPath (Join-Path $seed 'powershell\user-path.ps1') -Value @(
             'function Get-ManagedUserPathEntries { param($RepoPath, $UserProfile) @("$RepoPath\bin") }'
@@ -176,6 +184,19 @@ static class Program {
         $syncLog | Should -Match 'sign-in me@example\.com: ends 2027-01-10'
         $syncLog | Should -Match 'no sign-ins due'
         $syncLog.IndexOf('deploy-secrets.ps1 skipped') | Should -BeLessThan $syncLog.IndexOf('no sign-ins due')
+    }
+
+    It 'runs the daily upgrades last, and logs the upgrade it made' {
+        $syncLog | Should -Match ([regex]::Escape('[..] upgraded a 1 -> 2, daily True'))
+        $syncLog.IndexOf('no sign-ins due') | Should -BeLessThan $syncLog.IndexOf('upgraded a')
+    }
+
+    It 'fails the sync when an upgrade fails, and logs which step it was' {
+        Set-Content -LiteralPath $upgradesExit -Value 1
+        try { $failed = Invoke-Sync } finally { Set-Content -LiteralPath $upgradesExit -Value 0 }
+
+        $failed.Exit | Should -Be 1 -Because ($failed.Output -join "`n")
+        $failed.Log | Should -Match 'sync finished, but upgrade-tools\.ps1 failed \(above\)'
     }
 
     It 'still runs the sign-in check when the secrets step fails, and a check that throws fails the sync' {

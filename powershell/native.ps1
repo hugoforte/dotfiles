@@ -38,3 +38,43 @@ function Invoke-Native {
         StdOut   = ($stdout -join "`n").Trim()
     }
 }
+
+# Invoke-Native for a command that may never answer, such as a lookup on a network that drops
+# packets: one still running after Seconds is stopped, with every process it started, and is not Ok.
+# The result has Invoke-Native's shape, except that Output is stdout and then stderr. The arguments
+# are joined with spaces and not quoted, so none may hold a space.
+function Invoke-NativeWithin {
+    param(
+        [Parameter(Mandatory)][int]$Seconds,
+        [Parameter(Mandatory)][string]$Command,
+        [Parameter(Mandatory)][string[]]$Arguments
+    )
+
+    $program = Get-Command $Command -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $program) {
+        return [pscustomobject]@{ Ok = $false; ExitCode = $null; Output = "$Command is not a program on PATH"; StdOut = '' }
+    }
+    # Files, not pipes: a pipe stays open while any process the command started holds it.
+    $outFile = [IO.Path]::GetTempFileName()
+    $errFile = [IO.Path]::GetTempFileName()
+    try {
+        $process = Start-Process -FilePath $program.Source -ArgumentList $Arguments -NoNewWindow -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        # Without a handle taken while it runs, 5.1 has no ExitCode once it has exited.
+        $null = $process.Handle
+        if (-not $process.WaitForExit($Seconds * 1000)) {
+            $null = Invoke-Native taskkill /T /F /PID $process.Id
+            return [pscustomobject]@{ Ok = $false; ExitCode = $null; Output = "$Command gave no answer in $Seconds seconds"; StdOut = '' }
+        }
+        $stdout = "$(Get-Content -LiteralPath $outFile -Raw -Encoding UTF8)".Trim()
+        $stderr = "$(Get-Content -LiteralPath $errFile -Raw -Encoding UTF8)".Trim()
+        return [pscustomobject]@{
+            Ok       = ($process.ExitCode -eq 0)
+            ExitCode = $process.ExitCode
+            Output   = "$stdout`n$stderr".Trim()
+            StdOut   = $stdout
+        }
+    } finally {
+        Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
+    }
+}

@@ -62,7 +62,15 @@ printf "@{\n    Overlays = @(\n        '%s'\n    )\n}\n" "$(win "$personal")" > 
 
 printf '#!/bin/sh\necho Darwin\n' > "$stubs/uname"
 printf '#!/bin/sh\necho macbook\n' > "$stubs/scutil"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "$brew_log" > "$stubs/brew"
+# brew has an upgrade for the Brewfile's jq, for the upgrade step to report.
+cat > "$stubs/brew" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$brew_log"
+case "\$*" in
+    "bundle list"*) echo jq ;;
+    outdated*) echo '{"formulae":[{"name":"jq","installed_versions":["1.7"],"current_version":"1.8","pinned":false}],"casks":[]}' ;;
+esac
+EOF
 printf '#!/bin/sh\necho "sops $*" >> "%s"\n' "$work/sops.log" > "$stubs/sops"
 chmod +x "$stubs/uname" "$stubs/scutil" "$stubs/brew" "$stubs/sops"
 # The sign-in check's cswap and claude, in ~/.local/bin where it looks first, so this machine's own
@@ -95,6 +103,8 @@ assert_eq "it logs setup's warnings" "y" "$(says "$(cat "$log")" "[!!] $home/.zs
 assert_eq "without their colour codes" "n" "$(says "$(cat "$log")" "$(printf '\033')")"
 assert_eq "it runs the sign-in check" "y" "$(says "$(cat "$log")" "check-sign-ins.sh ok")"
 assert_eq "and logs what it found" "y" "$(says "$(cat "$log")" "  sign-in me@example.com: no end date")"
+assert_eq "it runs the upgrade check" "y" "$(says "$(cat "$log")" "upgrade-tools.sh ok")"
+assert_eq "and logs an upgrade it found" "y" "$(says "$(cat "$log")" "  [!!] jq: upgrade available, 1.7 -> 1.8")"
 
 # --- what the pulls bring --------------------------------------------------------------------
 
@@ -116,6 +126,12 @@ sync --quiet > /dev/null
 assert_eq "and leaves brew alone once nothing changed" "" "$(cat "$brew_log" 2>/dev/null)"
 
 # --- failures --------------------------------------------------------------------------------
+
+printf 'echo "[XX] a failed to upgrade" >&2; exit 1\n' > "$repo/macos/upgrade-tools.sh"
+out="$(sync)"; rc=$?
+assert_eq "a failed upgrade fails the run" "1" "$rc"
+assert_eq "and is logged with its reason" "y" "$(says "$(cat "$log")" "  [XX] a failed to upgrade")"
+git -C "$repo" checkout -q -- macos/upgrade-tools.sh
 
 git -C "$work/private" remote set-url origin "$work/gone.git"
 out="$(sync)"; rc=$?
