@@ -143,7 +143,9 @@ function Get-UvToolVersions {
 # winget` prints: each with its Id and its Versions, "<installed> -> <available>". A row is read by
 # the columns of its table's header (name, id, version, available, and at times source), since a name
 # can hold an id and a version can hold spaces. The header is in the machine's language, so a column
-# is known by its place. winget can print a second table, with columns of its own.
+# is known by its place. winget can print a second table, with columns of its own. One space can
+# separate two titles or two words of one, so a header with another number of words than of columns
+# fails: its rows would be cut at the wrong places, and their packages left out unseen.
 function Get-WingetUpgrades {
     param(
         [Parameter(Mandatory)][AllowEmptyString()][string]$ListOutput,
@@ -159,9 +161,13 @@ function Get-WingetUpgrades {
     $start = @()
     $rows = @(for ($i = 0; $i -lt $lines.Count; $i++) {
         $line = $lines[$i]
-        if ($i -gt 0 -and $line -match '^-+$') {
-            $start = @([regex]::Matches($lines[$i - 1], '\S+') | ForEach-Object { $_.Index }) + [int]::MaxValue
-        } elseif ($start.Count -gt 4 -and $line.Length -gt $start[3]) {
+        if ($i -gt 0 -and $line -match '^-{10,}$') {
+            $titles = @([regex]::Matches($lines[$i - 1], '\S+'))
+            if ($titles.Count -ne 4 -and -not ($titles.Count -eq 5 -and $titles[4].Value -eq 'Source')) {
+                throw "winget's table has $($titles.Count) words in its header, not one for each of its 4 columns, so it cannot be read"
+            }
+            $start = @($titles | ForEach-Object { $_.Index }) + [int]::MaxValue
+        } elseif ($start -and $line.Length -gt $start[3]) {
             $cells = @(1..3 | ForEach-Object {
                 $line.Substring($start[$_], [Math]::Min($start[$_ + 1], $line.Length) - $start[$_]).Trim()
             })
@@ -213,6 +219,18 @@ function ConvertTo-ReleaseVersion {
     $parts = @($Matches[1] -split '\.')
     while ($parts.Count -lt 4) { $parts += '0' }
     return [version]($parts -join '.')
+}
+
+# Whether an installed npm version is behind npm's latest: by their release numbers, and with the
+# same numbers when a pre-release (4.10.0-rc.1) is installed and its release is out. Two pre-releases
+# of one release count as the same. What follows a + is build metadata, no part of the order.
+function Test-NpmBehind {
+    param([Parameter(Mandatory)][string]$Installed, [Parameter(Mandatory)][string]$Latest)
+
+    $from = ConvertTo-ReleaseVersion $Installed
+    $to = ConvertTo-ReleaseVersion $Latest
+    if ($from -ne $to) { return $from -lt $to }
+    return (($Installed -replace '\+.*') -match '-') -and (($Latest -replace '\+.*') -notmatch '-')
 }
 
 # Whether a program whose display name matches DisplayName (a -like wildcard) is in Listed - the

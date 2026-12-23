@@ -122,6 +122,12 @@ latest 4.10.0-rc.1
 upgrade > /dev/null
 assert_eq "a pre-release of the installed version is no upgrade" "0" "$(called '^npm install')"
 latest 4.10.0
+installed 4.10.0-rc.1
+upgrade > /dev/null
+assert_eq "the release of an installed pre-release is" "1" "$(called '^npm install -g @usebruno/cli@4.10.0 ')"
+installed 4.10.0+build-1
+upgrade > /dev/null
+assert_eq "build metadata makes no pre-release" "0" "$(called '^npm install')"
 
 # An overlay may write an entry any way PowerShell allows.
 mkdir -p "$personal/powershell"
@@ -187,6 +193,13 @@ assert_eq "a mark on an entry npm does not install fails the run" "1" "$rc"
 assert_eq "naming the tool and the manifest" "y" "$(says "$out" "[XX] tool 'Vendor.App': only an npm entry can have Upgrade, declared in $personal/powershell/tools.psd1")"
 assert_eq "before anything is upgraded" "0" "$(called '^npm ')"
 assert_eq "and is no clean run" "n" "$([ -e "$state" ] && echo y || echo n)"
+
+for quote in "'" '"'; do
+    printf "@{ Tools = @(\n    @{ Id = 'noted'; Source = 'npm'; Note = @%s\nit's\n%s@ }\n    @{ Id = 'after'; Source = 'npm'; Upgrade = \$true }\n) }\n" "$quote" "$quote" > "$personal/powershell/tools.psd1"
+    out="$(upgrade --daily)"; rc=$?
+    assert_eq "a here-string (@$quote) in a manifest fails the run, naming the manifest and the line" "1y" \
+        "$rc$(says "$out" "[XX] could not read the Upgrade marks in $personal/powershell/tools.psd1: line 2 opens a here-string (@$quote)")"
+done
 rm "$personal/powershell/tools.psd1"
 
 printf '{"dependencies":{}}\n' > "$work/globals.json"
@@ -196,11 +209,14 @@ assert_eq "and is not installed" "0" "$(called '^npm install')"
 installed 4.9.0
 
 touch "$work/no-default"
-out="$(upgrade)"; rc=$?
+rm -f "$state"
+out="$(upgrade --daily)"; rc=$?
 assert_eq "with no default Node in nvm, the run still succeeds" "0" "$rc"
 assert_eq "and says that no npm tool was checked" "y" "$(says "$out" "nvm has no default Node")"
 assert_eq "and runs no npm at all" "0" "$(called 'npm ')"
 rm "$work/no-default"
+upgrade --daily > /dev/null
+assert_eq "and the next sync that day checks them, once nvm has one" "1" "$(called '^npm install')"
 
 # --- Homebrew packages -------------------------------------------------------------------------
 

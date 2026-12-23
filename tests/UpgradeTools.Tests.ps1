@@ -119,6 +119,27 @@ Describe 'upgrade-tools.ps1' {
         $run.Output | Should -Match ([regex]::Escape("[OK] @scope/marked $Installed"))
     }
 
+    It 'upgrades an installed pre-release once its release is out' {
+        Set-Versions -Npm @{ '@scope/marked' = '4.10.0-rc.1' } -Latest '4.10.0' -Winget @()
+
+        (Invoke-Upgrade).Calls -match '^npm install -g @scope/marked@4\.10\.0 ' | Should -HaveCount 1
+    }
+
+    It 'warns when it cannot read winget''s table, and tries again on the next sync' {
+        Set-Versions -Npm @{ '@scope/marked' = '4.10.0' } -Latest '4.10.0' -Winget @(
+            'Name    Package ID Version Available'
+            '------------------------------------'
+            'The App Vendor.App 3.1.0   4.4.0'
+        )
+
+        $run = Invoke-Upgrade -Arguments '-Daily'
+
+        $run.Exit | Should -Be 0 -Because $run.Output
+        $run.Output | Should -Match '\[!!\] could not read winget''s upgrades, so none is reported: winget''s table has 5 words in its header'
+        $run.Output | Should -Not -Match 'no declared winget package has an upgrade'
+        (Invoke-Upgrade -Arguments '-Daily').Calls -match '^winget' | Should -HaveCount 1
+    }
+
     It 'warns about a marked entry that is not installed, and does not install it' {
         Set-Versions -Npm @{ '@scope/unmarked' = '1.0.0' } -Latest '4.10.0' -Winget @()
 

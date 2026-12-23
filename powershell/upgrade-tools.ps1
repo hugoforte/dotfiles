@@ -90,7 +90,7 @@ foreach ($tool in @($marked | Where-Object { $globals })) {
         $unread++
         continue
     }
-    if ((ConvertTo-ReleaseVersion $installed) -ge (ConvertTo-ReleaseVersion $latest)) {
+    if (-not (Test-NpmBehind -Installed $installed -Latest $latest)) {
         Ok "$id $installed"
         continue
     }
@@ -119,9 +119,17 @@ if ($packages.Count) {
         'list', '--upgrade-available', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity')
     # 0x8A150014, no package found: winget's answer when nothing has an upgrade.
     if ($list.Ok -or $list.ExitCode -eq -1978335212) {
-        $upgrades = @(Get-WingetUpgrades -ListOutput $list.StdOut -Id $packages)
-        foreach ($upgrade in $upgrades) { Todo "$($upgrade.Id): upgrade available, $($upgrade.Versions)" }
-        if (-not $upgrades.Count) { Ok "no declared winget package has an upgrade" }
+        $upgrades = $null
+        try {
+            $upgrades = @(Get-WingetUpgrades -ListOutput $list.StdOut -Id $packages)
+        } catch {
+            Warn "could not read winget's upgrades, so none is reported: $($_.Exception.Message)"
+            $unread++
+        }
+        if ($null -ne $upgrades) {
+            foreach ($upgrade in $upgrades) { Todo "$($upgrade.Id): upgrade available, $($upgrade.Versions)" }
+            if (-not $upgrades.Count) { Ok "no declared winget package has an upgrade" }
+        }
     } else {
         Warn "could not ask winget for upgrades: $(Get-Reason $list)"
         $unread++

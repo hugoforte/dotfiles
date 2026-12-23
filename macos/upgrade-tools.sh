@@ -65,18 +65,21 @@ within() {
 # reason: the first lines the last command run by within wrote to stderr, on one line
 reason() { grep -v '^[[:space:]]*$' "$work/err" | head -n 3 | tr '\n' ' '; }
 
-# version_lt <a> <b>: whether release a is older than b. A pre-release suffix (4.10.0-rc.1) counts as
-# its release, as in ConvertTo-ReleaseVersion (powershell/tool-selection.ps1).
+# version_lt <a> <b>: whether npm version a is older than b: by their release numbers, and with the
+# same numbers when a is a pre-release (4.10.0-rc.1) and b is not, as in Test-NpmBehind
+# (powershell/tool-selection.ps1).
 version_lt() {
     awk -v a="$1" -v b="$2" 'BEGIN {
-        sub(/[-+].*/, "", a); sub(/[-+].*/, "", b)
+        sub(/\+.*/, "", a); sub(/\+.*/, "", b)
+        to_release = index(a, "-") && !index(b, "-")
+        sub(/-.*/, "", a); sub(/-.*/, "", b)
         n = split(a, x, "."); m = split(b, y, ".")
         for (i = 1; i <= (n > m ? n : m); i++) {
             p = x[i] + 0; q = y[i] + 0
             if (p < q) exit 0
             if (p > q) exit 1
         }
-        exit 1
+        exit !to_release
     }'
 }
 
@@ -84,7 +87,8 @@ version_lt() {
 
 # upgrade_marks <manifest>: the Id, Source and Unattended of every entry with Upgrade = $true,
 # tab-separated. It reads PowerShell's data syntax as far as a manifest uses it: comments, strings in
-# either quote, and nested @{ } and @( ), so neither the layout nor the order of the keys matters.
+# either quote, and nested @{ } and @( ), so neither the layout nor the order of the keys matters. It
+# does not read a here-string, and fails on one: the quotes in it would hide the entries after it.
 # awk runs bytewise (LC_ALL=C) because macOS's substr gives single bytes, and in a UTF-8 locale a
 # match against one byte of a longer character, such as the BOM a manifest starts with, stops it.
 upgrade_marks() {
@@ -120,6 +124,10 @@ upgrade_marks() {
                 else if (c == "=") { key = tolower(last); expecting = 1 }
                 else if (c == "@") {
                     expecting = 0
+                    if (after == single || after == "\"") {
+                        print "line " NR " opens a here-string (@" after "), which cannot be read here; use a quoted string" > "/dev/stderr"
+                        exit 1
+                    }
                     if (after == "{") {
                         depth++; i++
                         field[depth, "id"] = field[depth, "source"] = field[depth, "upgrade"] = field[depth, "unattended"] = ""
@@ -136,7 +144,8 @@ upgrade_marks() {
 # Every marked entry, its Id and Unattended. A mark on an entry npm does not install stops the run,
 # as Get-MergedToolManifest (powershell/tool-selection.ps1) does.
 overlay_sources powershell/tools.psd1 | while IFS= read -r manifest; do
-    upgrade_marks "$manifest" > "$work/entries" || exit 1
+    upgrade_marks "$manifest" > "$work/entries" 2> "$work/err" ||
+        die "could not read the Upgrade marks in $manifest: $(reason)"
     while IFS="$(printf '\t')" read -r id source unattended; do
         [ "$source" = "npm" ] || die "tool '$id': only an npm entry can have Upgrade, declared in $manifest"
         printf '%s\t%s\n' "$id" "$unattended"
@@ -160,6 +169,7 @@ if [ ! -s "$work/marked" ]; then
     :
 elif ! use_nvm_node; then
     warning "nvm has no default Node, so no npm tool was checked"
+    UNREAD=1
 else
     # The exit status is not read: npm ls exits 1 over any problem in the tree, and still answers. An
     # error with no packages is no answer: npm could not read the folder.

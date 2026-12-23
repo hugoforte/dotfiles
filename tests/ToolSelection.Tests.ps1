@@ -360,13 +360,31 @@ Describe 'Get-WingetUpgrades' {
         (Get-WingetUpgrades -ListOutput $list -Id 'Vendor.Sdk.8').Versions | Should -Be @('8.0.403 -> 8.0.428', '8.0.100 -> 8.0.428')
     }
 
-    It 'reads a table by the place of its columns, in any language, and leaves out the source' {
+    It 'reads a table by the place of its columns, in any language' {
         $table = @(
-            "$($wide * 2) ID         $($wide * 2) $($wide * 2) $($wide * 2)"
-            '-----------------------------'
-            'App  Vendor.App 1.0  2.0  winget'
+            "$($wide * 2) ID         $($wide * 2) $($wide * 2)"
+            '-------------------------'
+            'App  Vendor.App 1.0  2.0'
         ) -join "`n"
         (Get-WingetUpgrades -ListOutput $table -Id 'Vendor.App').Versions | Should -Be '1.0 -> 2.0'
+    }
+
+    It 'leaves out the source, which winget prints when it lists several' {
+        $table = @(
+            'Name Id         Version Available Source'
+            '----------------------------------------'
+            'App  Vendor.App 1.0     2.0       winget'
+        ) -join "`n"
+        (Get-WingetUpgrades -ListOutput $table -Id 'Vendor.App').Versions | Should -Be '1.0 -> 2.0'
+    }
+
+    It 'fails on a header with a title of more than one word, rather than leave a package out: <Header>' -TestCases @(
+        @{ Header = 'Name Package ID Version Available' }
+        @{ Header = 'Name Package ID Version Can Be Had' }
+    ) {
+        param($Header)
+        $table = @($Header, '--------------------------------', 'App  Vendor.App 1.0     2.0') -join "`n"
+        { Get-WingetUpgrades -ListOutput $table -Id 'Vendor.App' } | Should -Throw '*words in its header*'
     }
 
     It 'reads a header the progress spinner was printed in front of' {
@@ -376,6 +394,22 @@ Describe 'Get-WingetUpgrades' {
 
     It 'finds none in empty output' {
         Get-WingetUpgrades -ListOutput '' -Id 'Vendor.App' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Test-NpmBehind' {
+
+    It 'says <Behind> for <Installed> installed and <Latest> out' -TestCases @(
+        @{ Installed = '4.9.0'; Latest = '4.10.0'; Behind = $true }
+        @{ Installed = '4.10.0'; Latest = '4.10.0'; Behind = $false }
+        @{ Installed = '4.11.0'; Latest = '4.10.0'; Behind = $false }
+        @{ Installed = '4.10.0-rc.1'; Latest = '4.10.0'; Behind = $true }
+        @{ Installed = '4.10.0'; Latest = '4.10.0-rc.1'; Behind = $false }
+        @{ Installed = '4.11.0-rc.1'; Latest = '4.10.0'; Behind = $false }
+        @{ Installed = '4.10.0+build-1'; Latest = '4.10.0'; Behind = $false }
+    ) {
+        param($Installed, $Latest, $Behind)
+        Test-NpmBehind -Installed $Installed -Latest $Latest | Should -Be $Behind
     }
 }
 

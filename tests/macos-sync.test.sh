@@ -79,6 +79,12 @@ mkdir -p "$home/.local/bin"
 printf '#!/bin/sh\ncase "$*" in --version) echo "cswap 99.0.0" ;; *) echo "{\\"accounts\\":[]}" ;; esac\n' > "$home/.local/bin/cswap"
 printf '#!/bin/sh\necho "{\\"loggedIn\\":true,\\"email\\":\\"me@example.com\\"}"\n' > "$home/.local/bin/claude"
 chmod +x "$home/.local/bin/cswap" "$home/.local/bin/claude"
+# nvm's default Node, whose npm has nothing to upgrade, so the upgrade step's day ends clean.
+node_bin="$home/.nvm/versions/node/v24.0.0/bin"
+mkdir -p "$node_bin"
+printf 'nvm() { PATH="%s:$PATH"; }\n' "$node_bin" > "$home/.nvm/nvm.sh"
+printf '#!/bin/sh\necho "{\\"dependencies\\":{}}"\n' > "$node_bin/npm"
+chmod +x "$node_bin/npm"
 
 HOME="$home"; export HOME
 RIG_ROOT="$work/no-rig"; export RIG_ROOT
