@@ -4,9 +4,9 @@
 # the Mac in line with them: macos/setup.sh (the links, ~/.gitconfig-overlays, the Brewfiles only
 # when one changed, ai/install.sh), then the skill secrets when machine.local.psd1 declares
 # SearchRoots, then the "sign-ins due" push (macos/check-sign-ins.sh), then once a day the tool
-# upgrades (macos/upgrade-tools.sh). The Mac's counterpart of powershell/sync.ps1, run by the LaunchAgent macos/install-sync-agent.sh installs
-# (docs/adr/0009-a-launchagent-syncs-the-mac.md). Safe unattended: fast-forward only, never
-# commits or pushes.
+# upgrades (macos/upgrade-tools.sh). The Mac's counterpart of powershell/sync.ps1, run by the
+# LaunchAgent macos/install-sync-agent.sh installs (docs/adr/0009-a-launchagent-syncs-the-mac.md).
+# Safe unattended: fast-forward only, never commits or pushes.
 #
 #   macos/sync.sh           log to ~/Library/Logs/dotfiles-sync.log and the terminal
 #   macos/sync.sh --quiet   log to the file alone, as the LaunchAgent runs it

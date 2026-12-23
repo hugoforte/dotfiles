@@ -31,7 +31,7 @@ cp "$REPO_ROOT/powershell/tools.psd1" "$repo/powershell/"
 
 win() { if command -v cygpath > /dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
 printf "@{\n    Overlays = @(\n        '%s'\n    )\n}\n" "$(win "$personal")" > "$repo/ai/secrets/machine.local.psd1"
-printf 'brew "jq"\ncask "bruno"\ncask "someone/tap/tapped"\n' > "$personal/macos/Brewfile"
+printf 'brew "jq"\ncask "bruno"\ncask "someone/tap/tapped"\ncask "editor"\ncask "drive"\n' > "$personal/macos/Brewfile"
 printf 'cask "vlc"\n' > "$personal/machines/MACBOOK.Brewfile"
 
 # stub <path> <body>
@@ -46,7 +46,9 @@ case \"\$1\" in
     install) if [ -e '$work/install-fails' ]; then echo 'npm error code EACCES' >&2; exit 1; fi ;;
 esac"
 stub "$stubs/brew" "echo \"brew \$*\" >> '$calls'
+echo \"\$1 no-auto-update=\$HOMEBREW_NO_AUTO_UPDATE api=\$HOMEBREW_FORCE_API_AUTO_UPDATE\" >> '$work/brew-env'
 case \"\$*\" in
+    'info --cask --json=v2 --installed') cat '$work/casks.json' ;;
     '--prefix nvm') echo '$work/nvm' ;;
     'bundle list'*) for a in \"\$@\"; do case \"\$a\" in --file=*) sed -n 's/^[a-z]* \"\\([^\"]*\\)\".*/\\1/p' \"\${a#--file=}\" ;; esac; done ;;
     outdated*) if [ -e '$work/offline' ]; then echo 'Error: Failed to download' >&2; exit 1; fi; cat '$work/outdated.json' ;;
@@ -69,7 +71,20 @@ cat > "$work/outdated.json" <<'EOF'
   "casks": [
     { "name": "bruno", "installed_versions": ["3.1.0"], "current_version": "4.4.0", "pinned": false },
     { "name": "tapped", "installed_versions": ["1.0"], "current_version": "1.1", "pinned": false },
+    { "name": "editor", "installed_versions": ["1.142.0"], "current_version": "1.151.1", "pinned": false },
+    { "name": "drive", "installed_versions": ["134.0.1"], "current_version": "135.0.1", "pinned": false },
     { "name": "vlc", "installed_versions": ["3.0"], "current_version": "3.1", "pinned": true }
+  ]
+}
+EOF
+# editor and drive update themselves, and Homebrew can read the version of editor's app alone.
+cat > "$work/casks.json" <<'EOF'
+{
+  "formulae": [],
+  "casks": [
+    { "token": "bruno", "installed": "3.1.0", "auto_updates": null, "bundle_short_version": "3.1" },
+    { "token": "editor", "installed": "1.142.0", "auto_updates": true, "bundle_short_version": "1.147.0" },
+    { "token": "drive", "installed": "134.0.1", "auto_updates": true, "bundle_short_version": null }
   ]
 }
 EOF
@@ -102,6 +117,21 @@ for version in 4.10.0 4.11.0; do
     assert_eq "and is not installed again" "0" "$(called '^npm install')"
 done
 
+installed 4.10.0
+latest 4.10.0-rc.1
+upgrade > /dev/null
+assert_eq "a pre-release of the installed version is no upgrade" "0" "$(called '^npm install')"
+latest 4.10.0
+
+# An overlay may write an entry on one line, as PowerShell allows.
+mkdir -p "$personal/powershell"
+printf "@{ Tools = @(\n    @{ Id = 'one-line'; Source = 'npm'; Upgrade = \$true }\n    @{ Id = 'only-noted'; Source = 'npm'; Note = 'no Upgrade = \$true here' }\n) }\n" > "$personal/powershell/tools.psd1"
+printf '{"dependencies":{"one-line":{"version":"4.9.0"},"only-noted":{"version":"4.9.0"}}}\n' > "$work/globals.json"
+upgrade > /dev/null
+assert_eq "a mark on an entry written on one line counts, and one inside a note does not" \
+    "npm install -g one-line@4.10.0" "$(grep '^npm install' "$calls" | sed 's/ --.*//')"
+rm "$personal/powershell/tools.psd1"
+
 printf '{"dependencies":{}}\n' > "$work/globals.json"
 out="$(upgrade)"; rc=$?
 assert_eq "a marked tool missing under nvm's Node is no failure" "0" "$rc"
@@ -117,6 +147,7 @@ rm "$work/no-default"
 
 # --- Homebrew packages -------------------------------------------------------------------------
 
+rm -f "$work/brew-env"
 out="$(upgrade)"
 assert_eq "a declared app that is behind is reported with both versions" "y" "$(says "$out" "[!!] bruno: upgrade available, 3.1.0 -> 4.4.0")"
 assert_eq "so is a formula" "y" "$(says "$out" "jq: upgrade available, 1.7 -> 1.8")"
@@ -124,7 +155,11 @@ assert_eq "and a cask its Brewfile names with its tap" "y" "$(says "$out" "tappe
 assert_eq "one no Brewfile declares is not" "n" "$(says "$out" "undeclared")"
 assert_eq "nor is a pinned one" "n" "$(says "$out" "vlc")"
 assert_eq "casks that update themselves are asked for too" "1" "$(called '^brew outdated .*--greedy-auto-updates$')"
-assert_eq "brew is only asked: nothing is installed or upgraded" "0" "$(grep '^brew ' "$calls" | grep -cv -e '^brew --prefix nvm$' -e '^brew bundle list ' -e '^brew outdated ')"
+assert_eq "brew is only asked: nothing is installed or upgraded" "0" "$(grep '^brew ' "$calls" | grep -cv -e '^brew --prefix nvm$' -e '^brew bundle list ' -e '^brew info ' -e '^brew outdated ')"
+assert_eq "and does not update itself, but does fetch the current versions" "outdated no-auto-update=1 api=1" "$(grep '^outdated' "$work/brew-env")"
+assert_eq "an app that updated itself is reported at the version it is now" "y" "$(says "$out" "editor: upgrade available, 1.147.0 -> 1.151.1")"
+assert_eq "one whose own version Homebrew cannot read is reported with that doubt" "y" \
+    "$(says "$out" "drive: upgrade available, 134.0.1 -> 135.0.1, unless it has updated itself since Homebrew installed it")"
 
 # --- failures ----------------------------------------------------------------------------------
 

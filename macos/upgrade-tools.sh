@@ -64,9 +64,11 @@ within() {
 # reason: the first lines the last command run by within wrote to stderr, on one line
 reason() { grep -v '^[[:space:]]*$' "$work/err" | head -n 3 | tr '\n' ' '; }
 
-# version_lt <a> <b>: whether release a is older than b, as macos/install-cswap-agent.sh compares.
+# version_lt <a> <b>: whether release a is older than b. A pre-release suffix (4.10.0-rc.1) counts as
+# its release, as in ConvertTo-ReleaseVersion (powershell/tool-selection.ps1).
 version_lt() {
     awk -v a="$1" -v b="$2" 'BEGIN {
+        sub(/[-+].*/, "", a); sub(/[-+].*/, "", b)
         n = split(a, x, "."); m = split(b, y, ".")
         for (i = 1; i <= (n > m ? n : m); i++) {
             p = x[i] + 0; q = y[i] + 0
@@ -79,11 +81,13 @@ version_lt() {
 
 # --- npm tools marked Upgrade --------------------------------------------------------------------
 
-# The Id of every entry with a line Upgrade = $true. A manifest refuses one on any but an npm entry.
+# The Id of every entry with Upgrade = $true, on a line of its own or not, but not inside a quoted
+# string such as a Note. A manifest refuses one on any but an npm entry.
 overlay_sources powershell/tools.psd1 | while IFS= read -r manifest; do
     awk -F"'" '/^[[:space:]]*#/ { next }
-         /@\{ Id = / { id = $2 }
-         /^[[:space:]]*Upgrade = \$true/ { print id }' "$manifest"
+         /@\{[[:space:]]*Id[[:space:]]*=/ { id = $2 }
+         { gsub(/\047[^\047]*\047/, "") }
+         /(^|[;[:space:]])Upgrade[[:space:]]*=[[:space:]]*\$true/ { print id }' "$manifest"
 done > "$work/marked"
 
 # use_nvm_node: put the npm of nvm's default Node first on PATH, or return 1. nvm is a shell
@@ -146,10 +150,13 @@ machine_brewfile="$(overlay_sources "machines/{KEY}.Brewfile")" || exit 1
 { overlay_sources macos/Brewfile; printf '%s\n' "$machine_brewfile"; } | grep . > "$work/brewfiles"
 
 if [ -s "$work/brewfiles" ] && command -v brew > /dev/null 2>&1; then
+    # brew updates itself before bundle and outdated, unless told not to; then it also stops fetching
+    # the current versions, unless told to go on.
+    export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_FORCE_API_AUTO_UPDATE=1
     : > "$work/declared"
     # Compared without the tap, which a Brewfile may name and brew outdated leaves off a cask.
     while IFS= read -r brewfile <&3; do
-        if HOMEBREW_NO_AUTO_UPDATE=1 within 60 brew bundle list --formula --cask --file="$brewfile"; then
+        if within 60 brew bundle list --formula --cask --file="$brewfile"; then
             sed 's|.*/||' "$work/out" >> "$work/declared"
         else
             warning "could not read $brewfile: $(reason)"
@@ -160,12 +167,21 @@ if [ -s "$work/brewfiles" ] && command -v brew > /dev/null 2>&1; then
     # --greedy-auto-updates adds the casks that update themselves, which brew leaves out; for most it
     # compares the app's own version. Not --greedy, which also downloads each version :latest cask
     # to compare it, and has no version to report for one.
-    if within 180 brew outdated --json=v2 --greedy-auto-updates &&
-        jq -r '(.formulae + .casks)[] | select(.pinned != true) | [.name, (.installed_versions | join(", ")), .current_version] | @tsv' \
+    # The installed version brew outdated gives is the one Homebrew installed. For a cask that updates
+    # itself, brew info has the app's own, except where the cask is an installer package.
+    if within 60 brew info --cask --json=v2 --installed && mv "$work/out" "$work/casks" &&
+        within 180 brew outdated --json=v2 --greedy-auto-updates &&
+        jq -r --slurpfile info "$work/casks" '
+            ([$info[].casks[] | select(.auto_updates) | { key: .token, value: . }] | from_entries) as $self_updating |
+            .formulae[], (.casks[] | $self_updating[.name] as $app |
+                if $app.bundle_short_version then .installed_versions = [$app.bundle_short_version]
+                elif $app then .doubt = ", unless it has updated itself since Homebrew installed it"
+                else . end) |
+            select(.pinned != true) | [.name, (.installed_versions | join(", ")), .current_version, .doubt] | @tsv' \
             "$work/out" 2>> "$work/err" | tr -d '\r' > "$work/outdated" && jq -e '.casks' "$work/out" > /dev/null 2>&1; then
-        while IFS="$(printf '\t')" read -r name installed available; do
+        while IFS="$(printf '\t')" read -r name installed available doubt; do
             grep -Fxq -e "${name##*/}" "$work/declared" || continue
-            warning "$name: upgrade available, $installed -> $available"
+            warning "$name: upgrade available, $installed -> $available$doubt"
         done < "$work/outdated"
     else
         warning "could not ask Homebrew for upgrades: $(reason)"
