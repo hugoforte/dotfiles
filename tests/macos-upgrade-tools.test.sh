@@ -123,13 +123,47 @@ upgrade > /dev/null
 assert_eq "a pre-release of the installed version is no upgrade" "0" "$(called '^npm install')"
 latest 4.10.0
 
-# An overlay may write an entry on one line, as PowerShell allows.
+# An overlay may write an entry any way PowerShell allows.
 mkdir -p "$personal/powershell"
-printf "@{ Tools = @(\n    @{ Id = 'one-line'; Source = 'npm'; Upgrade = \$true }\n    @{ Id = 'only-noted'; Source = 'npm'; Note = 'no Upgrade = \$true here' }\n) }\n" > "$personal/powershell/tools.psd1"
-printf '{"dependencies":{"one-line":{"version":"4.9.0"},"only-noted":{"version":"4.9.0"}}}\n' > "$work/globals.json"
+cat > "$personal/powershell/tools.psd1" <<'EOF'
+@{ Tools = @(
+    @{ Id = 'one-line'; Source = 'npm'; Upgrade = $true }
+    @{ Id = "double-quoted"; Source = 'npm'; Upgrade = $true }
+    @{ Upgrade=$true; Source='npm'
+       Note = 'it''s # no comment'
+       Id = 'id-last' }
+    @{ Id = 'only-noted'; Source = 'npm'; Note = 'no Upgrade = $true here' }
+    @{ Id = 'noted-double'; Source = 'npm'; Note = "no Upgrade = $true here" }
+    @{ Id = 'only-commented'; Source = 'npm' } # Upgrade = $true
+    <# @{ Id = 'block-commented'; Source = 'npm'
+       Upgrade = $true } #>
+    @{ Id = 'marked-off'; Source = 'npm'; Upgrade = $false }
+) }
+EOF
+jq -n '[("one-line", "double-quoted", "id-last", "only-noted", "noted-double", "only-commented", "block-commented", "marked-off", "npm") | {key: ., value: {version: "4.9.0"}}] | {dependencies: from_entries}' > "$work/globals.json"
 upgrade > /dev/null
-assert_eq "a mark on an entry written on one line counts, and one inside a note does not" \
-    "npm install -g one-line@4.10.0" "$(grep '^npm install' "$calls" | sed 's/ --.*//')"
+assert_eq "a mark counts in any layout and either quote, and one in a note or a comment does not" \
+    "npm install -g one-line@4.10.0
+npm install -g double-quoted@4.10.0
+npm install -g id-last@4.10.0" "$(grep '^npm install' "$calls" | sed 's/ --.*//')"
+
+printf "@{ Tools = @( @{ Id = 'attended'; Source = 'npm'; Unattended = \$false; Upgrade = \$true } ) }\n" > "$personal/powershell/tools.psd1"
+printf '{"dependencies":{"attended":{"version":"4.9.0"}}}\n' > "$work/globals.json"
+rm -f "$state"
+out="$(upgrade --daily)"; rc=$?
+assert_eq "a marked tool with Unattended = \$false is only reported in the sync's run" "00" "$rc$(called '^npm install')"
+assert_eq "and the log says so" "y" "$(says "$out" "attended: upgrade available, 4.9.0 -> 4.10.0; not upgraded unattended")"
+upgrade > /dev/null
+assert_eq "and a run by hand upgrades it" "1" "$(called '^npm install -g attended@4.10.0')"
+
+printf "@{ Tools = @( @{ Id = 'Vendor.App'; Source = 'winget'; Upgrade = \$true } ) }\n" > "$personal/powershell/tools.psd1"
+installed 4.9.0
+rm -f "$state"
+out="$(upgrade --daily)"; rc=$?
+assert_eq "a mark on an entry npm does not install fails the run" "1" "$rc"
+assert_eq "naming the tool and the manifest" "y" "$(says "$out" "[XX] tool 'Vendor.App': only an npm entry can have Upgrade, declared in $personal/powershell/tools.psd1")"
+assert_eq "before anything is upgraded" "0" "$(called '^npm ')"
+assert_eq "and is no clean run" "n" "$([ -e "$state" ] && echo y || echo n)"
 rm "$personal/powershell/tools.psd1"
 
 printf '{"dependencies":{}}\n' > "$work/globals.json"
@@ -180,6 +214,15 @@ out="$(upgrade --daily)"; rc=$?
 assert_eq "an npm that cannot list what is installed is no failure" "0" "$rc"
 assert_eq "and is a warning" "y" "$(says "$out" "[!!] could not list the installed npm packages")"
 assert_eq "and Homebrew's upgrades are still reported" "y" "$(says "$out" "bruno: upgrade available")"
+
+printf '{"error":{"code":"ENOENT","summary":"no such file or directory"}}\n' > "$work/globals.json"
+out="$(upgrade --daily)"
+assert_eq "an npm error with no packages is a failed lookup too" "y" "$(says "$out" "[!!] could not list the installed npm packages")"
+assert_eq "and not a clean run" "n" "$([ -e "$state" ] && echo y || echo n)"
+printf '{"error":{"code":"ELSPROBLEMS"},"dependencies":{"@usebruno/cli":{"version":"4.9.0"}}}\n' > "$work/globals.json"
+upgrade > /dev/null
+assert_eq "the packages of a list that names a problem too are still read" "1" "$(called '^npm install')"
+rm -f "$state"
 installed 4.9.0
 
 touch "$work/install-fails"

@@ -3,7 +3,8 @@
 #
 #   upgrade-tools.ps1            upgrade the marked npm entries; report winget upgrades
 #   upgrade-tools.ps1 -Check     report only; exit 1 if a marked entry is behind or a lookup failed
-#   upgrade-tools.ps1 -Daily     do nothing if a run today already finished cleanly
+#   upgrade-tools.ps1 -Daily     do nothing if a run today already finished cleanly, and only report
+#                                a marked entry with Unattended = $false
 #   upgrade-tools.ps1 -PassThru  also return the result object, for a caller that reads it
 #
 # A winget upgrade is never installed here: the app may be open with unsaved work.
@@ -61,22 +62,25 @@ function Get-Reason {
 
 # --- npm entries marked Upgrade ------------------------------------------------------------------
 
-$marked = @($tools | Where-Object { $_.Upgrade } | ForEach-Object { $_.Id })
+$marked = @($tools | Where-Object { $_.Upgrade })
 $globals = $null
 if ($marked.Count) {
-    # The exit code is not read: npm ls exits 1 over any problem in the tree, and still answers.
+    # The exit code is not read: npm ls exits 1 over any problem in the tree, and still answers. An
+    # error with no packages is no answer: npm could not read the folder.
     $list = Invoke-NativeWithin -Seconds 60 -Command npm -Arguments @('ls', '-g', '--depth=0', '--json')
     try { $globals = $list.StdOut | ConvertFrom-Json } catch { $globals = $null }
-    if (-not $globals) {
+    if (-not $globals -or ($globals.error -and -not $globals.dependencies)) {
+        $globals = $null
         Warn "could not list the installed npm packages, so none was upgraded: $(Get-Reason $list)"
         $unread++
     }
 }
 
-foreach ($id in @($marked | Where-Object { $globals })) {
+foreach ($tool in @($marked | Where-Object { $globals })) {
+    $id = $tool.Id
     $installed = if ($globals.dependencies) { $globals.dependencies.$id.version }
     if (-not $installed) {
-        Warn "$id is not installed; dotfiles-tools installs it"
+        Warn "$id is not installed; run dotfiles-tools to install it"
         continue
     }
     $view = Invoke-NativeWithin -Seconds 60 -Command npm -Arguments @('view', $id, 'version', '--fetch-retries=0')
@@ -90,8 +94,10 @@ foreach ($id in @($marked | Where-Object { $globals })) {
         Ok "$id $installed"
         continue
     }
-    if ($Check) {
-        Todo "$id`: upgrade available, $installed -> $latest; the sync installs it"
+    $attendedOnly = $tool.ContainsKey('Unattended') -and -not $tool.Unattended
+    if ($Check -or ($Daily -and $attendedOnly)) {
+        $how = if ($attendedOnly) { 'not upgraded unattended: run upgrade-tools.ps1 yourself' } else { 'the sync installs it' }
+        Todo "$id`: upgrade available, $installed -> $latest; $how"
         $behind++
         continue
     }

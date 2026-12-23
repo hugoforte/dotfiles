@@ -6,7 +6,8 @@
 #
 #   macos/upgrade-tools.sh          upgrade the marked npm tools; report Homebrew upgrades
 #   macos/upgrade-tools.sh --check  report only; exit 1 if a marked tool is behind or a lookup failed
-#   macos/upgrade-tools.sh --daily  do nothing if a run today already finished cleanly (macos/sync.sh)
+#   macos/upgrade-tools.sh --daily  do nothing if a run today already finished cleanly, and only
+#                                   report a marked tool with Unattended = $false (macos/sync.sh)
 #
 # Only the npm of nvm's default Node is asked and changed, so a copy of the same tool under another
 # Node, such as Homebrew's, is left alone. A marked tool that is not installed there is not
@@ -81,14 +82,64 @@ version_lt() {
 
 # --- npm tools marked Upgrade --------------------------------------------------------------------
 
-# The Id of every entry with Upgrade = $true, on a line of its own or not, but not inside a quoted
-# string such as a Note. A manifest refuses one on any but an npm entry.
+# upgrade_marks <manifest>: the Id, Source and Unattended of every entry with Upgrade = $true,
+# tab-separated. It reads PowerShell's data syntax as far as a manifest uses it: comments, strings in
+# either quote, and nested @{ } and @( ), so neither the layout nor the order of the keys matters.
+upgrade_marks() {
+    awk -v single="'" '
+        function token(value) {
+            if (expecting) field[depth, key] = value
+            expecting = 0
+            last = value
+        }
+        {
+            line = $0 "\n"
+            n = length(line)
+            for (i = 1; i <= n; i++) {
+                c = substr(line, i, 1)
+                after = substr(line, i + 1, 1)
+                if (block) {
+                    if (c == "#" && after == ">") { block = 0; i++ }
+                    continue
+                }
+                if (open != "") {
+                    if (c != open) {
+                        if (c == "`" && open == "\"") c = substr(line, ++i, 1)
+                        value = value c
+                    } else if (after == open) { value = value c; i++ }
+                    else { open = ""; token(value) }
+                    continue
+                }
+                if (c ~ /[A-Za-z0-9_$.-]/) { word = word c; continue }
+                if (word != "") { token(word); word = "" }
+                if (c == "<" && after == "#") { block = 1; i++ }
+                else if (c == "#") break
+                else if (c == single || c == "\"") { open = c; value = "" }
+                else if (c == "=") { key = tolower(last); expecting = 1 }
+                else if (c == "@") {
+                    expecting = 0
+                    if (after == "{") {
+                        depth++; i++
+                        field[depth, "id"] = field[depth, "source"] = field[depth, "upgrade"] = field[depth, "unattended"] = ""
+                    }
+                } else if (c == "}") {
+                    if (tolower(field[depth, "upgrade"]) == "$true")
+                        print field[depth, "id"] "\t" tolower(field[depth, "source"]) "\t" tolower(field[depth, "unattended"])
+                    depth--
+                }
+            }
+        }' "$1"
+}
+
+# Every marked entry, its Id and Unattended. A mark on an entry npm does not install stops the run,
+# as Get-MergedToolManifest (powershell/tool-selection.ps1) does.
 overlay_sources powershell/tools.psd1 | while IFS= read -r manifest; do
-    awk -F"'" '/^[[:space:]]*#/ { next }
-         /@\{[[:space:]]*Id[[:space:]]*=/ { id = $2 }
-         { gsub(/\047[^\047]*\047/, "") }
-         /(^|[;[:space:]])Upgrade[[:space:]]*=[[:space:]]*\$true/ { print id }' "$manifest"
-done > "$work/marked"
+    upgrade_marks "$manifest" > "$work/entries" || exit 1
+    while IFS="$(printf '\t')" read -r id source unattended; do
+        [ "$source" = "npm" ] || die "tool '$id': only an npm entry can have Upgrade, declared in $manifest"
+        printf '%s\t%s\n' "$id" "$unattended"
+    done < "$work/entries"
+done > "$work/marked" || exit 1
 
 # use_nvm_node: put the npm of nvm's default Node first on PATH, or return 1. nvm is a shell
 # function, from Homebrew's copy or its own installer's.
@@ -108,16 +159,17 @@ if [ ! -s "$work/marked" ]; then
 elif ! use_nvm_node; then
     warning "nvm has no default Node, so no npm tool was checked"
 else
-    # The exit status is not read: npm ls exits 1 over any problem in the tree, and still answers.
+    # The exit status is not read: npm ls exits 1 over any problem in the tree, and still answers. An
+    # error with no packages is no answer: npm could not read the folder.
     within 60 npm ls -g --depth=0 --json
-    if ! jq -e 'type == "object"' "$work/out" > /dev/null 2>&1; then
+    if ! jq -e 'type == "object" and (has("dependencies") or (has("error") | not))' "$work/out" > /dev/null 2>&1; then
         warning "could not list the installed npm packages, so none was upgraded: $(reason)"
         UNREAD=1
         : > "$work/marked"
     fi
     mv "$work/out" "$work/globals"
     # Read from fd 3, not stdin, which npm may read.
-    while IFS= read -r id <&3; do
+    while IFS="$(printf '\t')" read -r id unattended <&3; do
         installed="$(jq -r --arg id "$id" '.dependencies[$id].version // empty' "$work/globals" | tr -d '\r')"
         if [ -z "$installed" ]; then
             info "$id is not installed under nvm's Node; skipped"
@@ -131,6 +183,9 @@ else
         esac
         if ! version_lt "$installed" "$latest"; then
             success "$id $installed"
+        elif [ "$unattended" = "\$false" ] && { [ "$MODE" = "check" ] || [ "$DAILY" = "true" ]; }; then
+            warning "$id: upgrade available, $installed -> $latest; not upgraded unattended: run macos/upgrade-tools.sh yourself"
+            BEHIND=1
         elif [ "$MODE" = "check" ]; then
             warning "$id: upgrade available, $installed -> $latest; the sync installs it"
             BEHIND=1

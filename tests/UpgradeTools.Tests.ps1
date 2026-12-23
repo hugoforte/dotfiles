@@ -174,6 +174,35 @@ Describe 'upgrade-tools.ps1' {
         $run.Output | Should -Match 'Vendor\.App: upgrade available'
     }
 
+    It 'takes an npm error with no packages for a failed lookup, and tries again on the next sync' {
+        Set-StubFile 'globals.json' '{ "error": { "code": "ENOENT", "summary": "no such file or directory" } }'
+
+        $run = Invoke-Upgrade -Arguments '-Daily'
+
+        $run.Exit | Should -Be 0 -Because $run.Output
+        $run.Output | Should -Match '\[!!\] could not list the installed npm packages'
+        $run.Output | Should -Not -Match 'is not installed'
+        (Invoke-Upgrade -Arguments '-Daily').Calls | Should -Not -BeNullOrEmpty
+    }
+
+    It 'still reads the packages of a list that names a problem too' {
+        Set-StubFile 'globals.json' '{ "error": { "code": "ELSPROBLEMS" }, "dependencies": { "@scope/marked": { "version": "4.9.0" } } }'
+
+        (Invoke-Upgrade).Calls -match '^npm install' | Should -HaveCount 1
+    }
+
+    It 'only reports a marked entry with Unattended = $false in the sync''s run, and upgrades it in a run by hand' {
+        $manifest = Join-Path $dotfiles 'powershell\tools.psd1'
+        Set-Content -LiteralPath $manifest -Value "@{ Tools = @( @{ Id = '@scope/marked'; Source = 'npm'; Upgrade = `$true; Unattended = `$false } ) }"
+
+        $sync = Invoke-Upgrade -Arguments '-Daily'
+        $sync.Exit | Should -Be 0 -Because $sync.Output
+        $sync.Calls -match '^npm install' | Should -BeNullOrEmpty
+        $sync.Output | Should -Match ([regex]::Escape('[->] @scope/marked: upgrade available, 4.9.0 -> 4.10.0; not upgraded unattended'))
+
+        (Invoke-Upgrade).Calls -match '^npm install' | Should -HaveCount 1
+    }
+
     It 'reports a failed upgrade with npm''s reason, fails, and tries again on the next sync' {
         Set-StubFile 'install-fails' ''
 

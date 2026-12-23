@@ -6,7 +6,8 @@
 #   Id          winget package id, npm package name, uv tool (PyPI) name, GitHub owner/repo, or a
 #               slug for a download or a manual step
 #   Source      'winget' | 'npm' | 'uv' | 'github-release' | 'download' | 'manual'
-#   Unattended  $false to keep sync.ps1 from installing it behind your back (default $true)
+#   Unattended  $false to keep the sync from installing it, or upgrading it, behind your back
+#               (default $true)
 #   Optional    the name of the option this entry belongs to; omit for every machine
 #   Note        what it is, or - for manual entries - what you have to do
 #   Url         optional, for manual entries that need a page
