@@ -153,7 +153,9 @@ function Get-WingetUpgrades {
     # winget lines the columns up as a terminal shows them, where an East Asian character is two wide
     # and a combining mark has no width.
     $wide = '[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]'
-    $lines = @($ListOutput -replace $wide, 'xx' -replace '\p{M}', '' -split "`r?`n")
+    # Its progress spinner can be in the output, on the header's line: each step ends in a carriage
+    # return, and only what follows the last one would show.
+    $lines = @($ListOutput -replace $wide, 'xx' -replace '\p{M}', '' -split "`r?`n" -replace '^.*\r', '')
     $start = @()
     $rows = @(for ($i = 0; $i -lt $lines.Count; $i++) {
         $line = $lines[$i]

@@ -369,6 +369,11 @@ Describe 'Get-WingetUpgrades' {
         (Get-WingetUpgrades -ListOutput $table -Id 'Vendor.App').Versions | Should -Be '1.0 -> 2.0'
     }
 
+    It 'reads a header the progress spinner was printed in front of' {
+        $spinner = "-`r   \ `r   | `r" + (' ' * 40) + "`r"
+        (Get-WingetUpgrades -ListOutput ($spinner + $list) -Id 'Vendor.Named').Versions | Should -Be '1.0 -> 2.0'
+    }
+
     It 'finds none in empty output' {
         Get-WingetUpgrades -ListOutput '' -Id 'Vendor.App' | Should -BeNullOrEmpty
     }
